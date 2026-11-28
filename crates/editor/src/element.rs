@@ -6258,13 +6258,12 @@ impl EditorElement {
                         if (hitbox.origin.along(axis)..hitbox.bottom_right().along(axis))
                             .contains(&old_position)
                         {
-                            let position =
-                                editor.settled_scroll_position(cx).apply_along(axis, |p| {
-                                    (p + ScrollOffset::from(
-                                        (new_position - old_position) / *text_unit_size,
-                                    ))
-                                    .max(0.)
-                                });
+                            let position = editor.scroll_position(cx).apply_along(axis, |p| {
+                                (p + ScrollOffset::from(
+                                    (new_position - old_position) / *text_unit_size,
+                                ))
+                                .max(0.)
+                            });
                             editor.scroll_smoothly(position, window, cx);
                         }
 
@@ -6355,7 +6354,7 @@ impl EditorElement {
                             );
 
                             let position = editor
-                                .settled_scroll_position(cx)
+                                .scroll_position(cx)
                                 .apply_along(axis, |_| start_position as ScrollOffset);
 
                             editor.scroll_smoothly(position, window, cx);
@@ -6780,15 +6779,13 @@ impl EditorElement {
                                     ..minimap_hitbox.bottom_right().along(minimap_axis))
                                     .contains(&old_position)
                             {
-                                let position = editor.settled_scroll_position(cx).apply_along(
-                                    minimap_axis,
-                                    |p| {
+                                let position =
+                                    editor.scroll_position(cx).apply_along(minimap_axis, |p| {
                                         (p + ScrollPixelOffset::from(
                                             (new_position - old_position) / pixels_per_line,
                                         ))
                                         .max(0.)
-                                    },
-                                );
+                                    });
 
                                 editor.scroll_smoothly(position, window, cx);
                             }
@@ -6871,7 +6868,7 @@ impl EditorElement {
                                 .min(layout.max_scroll_top);
 
                                 let scroll_position = editor
-                                    .settled_scroll_position(cx)
+                                    .scroll_position(cx)
                                     .apply_along(minimap_axis, |_| scroll_offset);
                                 editor.scroll_smoothly(scroll_position, window, cx);
                             }
@@ -8583,9 +8580,6 @@ impl Element for EditorElement {
             window.with_text_style(Some(text_style), |window| {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     let (mut snapshot, is_read_only) = self.editor.update(cx, |editor, cx| {
-                        editor
-                            .scroll_manager
-                            .note_prepainted(cx.background_executor().now());
                         (editor.snapshot(window, cx), editor.read_only(cx))
                     });
                     let style = &self.style;
@@ -8740,6 +8734,17 @@ impl Element for EditorElement {
                     });
 
                     let mut scroll_position = snapshot.scroll_position();
+                    // While a smooth scroll is in flight the anchor has already
+                    // moved to the destination; draw the viewport short of it
+                    // and keep asking for frames until it has caught up.
+                    if !is_minimap {
+                        let smooth_scroll_offset = self.editor.read(cx).smooth_scroll_offset(cx);
+                        if smooth_scroll_offset != gpui::Point::default() {
+                            scroll_position.y = (scroll_position.y - smooth_scroll_offset.y)
+                                .clamp(0., max_scroll_top);
+                            window.request_animation_frame();
+                        }
+                    }
                     if !line_height.is_zero() {
                         scroll_position.y = window
                             .pixel_snap_f64(scroll_position.y * f64::from(line_height))
@@ -9385,6 +9390,15 @@ impl Element for EditorElement {
                             scroll_position.x = new_scroll_position.x;
                         }
                     });
+
+                    if !is_minimap {
+                        let smooth_scroll_offset = self.editor.read(cx).smooth_scroll_offset(cx);
+                        if smooth_scroll_offset.x != 0. {
+                            scroll_position.x =
+                                (scroll_position.x - smooth_scroll_offset.x).max(0.);
+                            window.request_animation_frame();
+                        }
+                    }
 
                     if !em_layout_width.is_zero() {
                         scroll_position.x = window

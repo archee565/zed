@@ -129,11 +129,7 @@ impl Editor {
         let viewport_height = bounds.size.height;
         let visible_lines = ScrollOffset::from(viewport_height / line_height);
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
-        let mut scroll_position = if self.scroll_manager.smooth_scroll {
-            self.settled_scroll_position(cx)
-        } else {
-            self.scroll_manager.scroll_position(&display_map, cx)
-        };
+        let mut scroll_position = self.scroll_manager.scroll_position(&display_map, cx);
         let original_y = scroll_position.y;
         if let Some(last_bounds) = self.expect_bounds_change.take()
             && scroll_position.y != 0.
@@ -210,11 +206,7 @@ impl Editor {
         let strategy = match autoscroll {
             Autoscroll::Strategy(strategy, _) => strategy,
             Autoscroll::Next => {
-                let settled_offset = self.scroll_manager.settled_offset(
-                    &display_map,
-                    self.scroll_beyond_last_line(cx),
-                    cx,
-                );
+                let settled_offset = self.scroll_manager.offset(cx);
                 self.scroll_manager
                     .last_autoscroll
                     .as_ref()
@@ -287,9 +279,7 @@ impl Editor {
             }
         };
 
-        let settled_offset =
-            self.scroll_manager
-                .settled_offset(&display_map, self.scroll_beyond_last_line(cx), cx);
+        let settled_offset = self.scroll_manager.offset(cx);
         self.scroll_manager.last_autoscroll =
             Some((settled_offset, target_top, target_bottom, strategy));
 
@@ -396,11 +386,7 @@ impl Editor {
             .selections
             .disjoint_in_range::<Point>(visible_range, &display_map);
         selections.extend(self.selections.pending::<Point>(&display_map));
-        let mut scroll_position = if self.scroll_manager.smooth_scroll {
-            self.settled_scroll_position(cx)
-        } else {
-            self.scroll_manager.scroll_position(&display_map, cx)
-        };
+        let mut scroll_position = self.scroll_manager.scroll_position(&display_map, cx);
 
         let mut target_left;
         let mut target_right: f64;
@@ -485,7 +471,7 @@ impl Editor {
             WasScrolled(false)
         };
 
-        if was_scrolled.0 && self.scroll_manager.scroll_animation_target().is_none() {
+        if was_scrolled.0 {
             Some(scroll_position)
         } else {
             None

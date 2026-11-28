@@ -542,7 +542,7 @@ impl EditorElement {
                             // Accumulate on the last actual scroll position rather
                             // than the rendered one, which lags behind while an
                             // animation is in flight.
-                            let current_scroll_position = editor.settled_scroll_position(cx);
+                            let current_scroll_position = editor.scroll_position(cx);
                             let x = (current_scroll_position.x
                                 * ScrollPixelOffset::from(glyph_width)
                                 - ScrollPixelOffset::from(delta.x * scroll_sensitivity))

@@ -1160,17 +1160,10 @@ impl SplittableEditor {
         }
     }
 
-    fn unsplit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn unsplit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(lhs) = self.lhs.take() else {
             return;
         };
-
-        // Settle any in-flight smooth scroll before converting the shared anchor,
-        // otherwise the converted anchor would point at an intermediate row.
-        lhs.editor
-            .update(cx, |editor, cx| editor.finish_smooth_scroll(window, cx));
-        self.rhs_editor
-            .update(cx, |editor, cx| editor.finish_smooth_scroll(window, cx));
 
         // Converting an anchor set by the other side relies on split state that the teardown below removes.
         Self::unshare_scroll_anchors(&lhs.editor, &self.rhs_editor, cx);
@@ -4644,59 +4637,66 @@ mod tests {
 
         rhs_editor.update_in(cx, |editor, window, cx| {
             editor.scroll_smoothly(gpui::Point::new(0., 20.), window, cx);
-            assert_eq!(
-                editor.scroll_manager.scroll_animation_target(),
-                Some(gpui::Point::new(0., 20.))
-            );
+            assert_eq!(editor.scroll_position(cx), gpui::Point::new(0., 20.));
+            assert_eq!(editor.smooth_scroll_offset(cx), gpui::Point::new(0., 20.));
         });
 
-        // Partway through the animation both sides must show the same row.
+        // Partway through the animation both sides must be drawn at the same row.
         cx.background_executor
             .advance_clock(std::time::Duration::from_millis(50));
-        let rhs_pos = rhs_editor.update_in(cx, |editor, window, cx| {
-            assert!(editor.advance_smooth_scroll(window, cx));
-            editor.snapshot(window, cx).scroll_position()
+        let rhs_pos = rhs_editor.update_in(cx, |editor, _, cx| {
+            editor.scroll_position(cx) - editor.smooth_scroll_offset(cx)
         });
-        let lhs_pos = lhs_editor.update_in(cx, |editor, window, cx| {
-            editor.snapshot(window, cx).scroll_position()
+        let lhs_pos = lhs_editor.update_in(cx, |editor, _, cx| {
+            editor.scroll_position(cx) - editor.smooth_scroll_offset(cx)
         });
         assert!(rhs_pos.y > 0.);
         assert!(rhs_pos.y < 20.);
         assert_eq!(
             lhs_pos.y, rhs_pos.y,
-            "both sides should scroll together while animating"
+            "both sides should be drawn at the same row while animating"
         );
 
-        // A single late frame lands on the target on both sides.
+        // Once the animation settles both sides are drawn at the target.
         cx.background_executor
             .advance_clock(std::time::Duration::from_millis(1000));
-        rhs_editor.update_in(cx, |editor, window, cx| {
-            assert!(!editor.advance_smooth_scroll(window, cx));
-            assert_eq!(editor.snapshot(window, cx).scroll_position().y, 20.);
+        let rhs_pos = rhs_editor.update_in(cx, |editor, _, cx| {
+            assert_eq!(editor.smooth_scroll_offset(cx), gpui::Point::new(0., 0.));
+            editor.scroll_position(cx) - editor.smooth_scroll_offset(cx)
         });
-        let lhs_pos = lhs_editor.update_in(cx, |editor, window, cx| {
-            editor.snapshot(window, cx).scroll_position()
+        let lhs_pos = lhs_editor.update_in(cx, |editor, _, cx| {
+            editor.scroll_position(cx) - editor.smooth_scroll_offset(cx)
         });
+        assert_eq!(rhs_pos.y, 20.);
         assert_eq!(lhs_pos.y, 20.);
 
-        // Unsplitting mid-animation settles on the target instead of freezing
-        // at an intermediate row.
+        // Unsplitting mid-animation keeps the shared animation running on the
+        // remaining side instead of freezing at an intermediate row.
         rhs_editor.update_in(cx, |editor, window, cx| {
             editor.scroll_smoothly(gpui::Point::new(0., 35.), window, cx);
         });
         cx.background_executor
             .advance_clock(std::time::Duration::from_millis(50));
-        rhs_editor.update_in(cx, |editor, window, cx| {
-            assert!(editor.advance_smooth_scroll(window, cx));
-            assert!(editor.snapshot(window, cx).scroll_position().y < 35.);
+        rhs_editor.update_in(cx, |editor, _, cx| {
+            assert!(editor.smooth_scroll_offset(cx).y > 0.);
+            assert!(editor.scroll_position(cx).y - editor.smooth_scroll_offset(cx).y < 35.);
         });
         editor.update_in(cx, |editor, window, cx| {
             editor.unsplit(window, cx);
         });
-        let rhs_pos = rhs_editor.update_in(cx, |editor, window, cx| {
-            editor.snapshot(window, cx).scroll_position()
+        // The anchor is already at the target; after the animation settles the
+        // viewport is drawn there too.
+        rhs_editor.update_in(cx, |editor, _, cx| {
+            assert_eq!(editor.scroll_position(cx).y, 35.);
+            assert!(
+                editor.smooth_scroll_offset(cx).y > 0.,
+                "the shared animation should still be running"
+            );
         });
-        assert_eq!(rhs_pos.y, 35.);
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(1000));
+        let rhs_pos = rhs_editor.update_in(cx, |editor, _, cx| editor.scroll_position(cx).y);
+        assert_eq!(rhs_pos, 35.);
     }
 
     #[gpui::test]

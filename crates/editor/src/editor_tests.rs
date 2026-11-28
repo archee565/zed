@@ -3931,6 +3931,12 @@ fn enable_smooth_scroll(cx: &mut TestAppContext) {
     });
 }
 
+/// The position the viewport is currently drawn at, which trails the scroll
+/// anchor while a smooth scroll is in flight.
+fn visual_scroll_position(editor: &mut Editor, cx: &mut Context<Editor>) -> gpui::Point<f64> {
+    editor.scroll_position(cx) - editor.smooth_scroll_offset(cx)
+}
+
 #[gpui::test]
 async fn test_smooth_scroll_is_time_based_and_skips_frames(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
@@ -3960,42 +3966,33 @@ async fn test_smooth_scroll_is_time_based_and_skips_frames(cx: &mut TestAppConte
 
     cx.update_editor(|editor, window, cx| {
         editor.scroll_smoothly(point(0., 8.), window, cx);
-        assert_eq!(
-            editor.scroll_manager.scroll_animation_target(),
-            Some(point(0., 8.))
-        );
+        // The anchor moves to the destination immediately; only the drawn
+        // position lags.
+        assert_eq!(editor.scroll_position(cx), point(0., 8.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 0.));
     });
 
-    // No frame is rendered during this interval; the animation should still
-    // advance by wall-clock time when a frame finally arrives.
+    // No frame is rendered during this interval; the drawn position should
+    // still advance by wall-clock time when the next frame arrives.
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(50));
-    let intermediate = cx.update_editor(|editor, window, cx| {
-        editor.advance_smooth_scroll(window, cx);
-        editor.snapshot(window, cx).scroll_position()
-    });
+    let intermediate = cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx));
     assert!(intermediate.y > 0.);
     assert!(intermediate.y < 8.);
 
-    // Rendering the same timestamp twice must not advance the animation.
-    let same_time = cx.update_editor(|editor, window, cx| {
-        editor.advance_smooth_scroll(window, cx);
-        editor.snapshot(window, cx).scroll_position()
-    });
+    // Reading the same timestamp twice must not advance the animation.
+    let same_time = cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx));
     assert_eq!(intermediate, same_time);
 
-    // Skip past the end of the animation: a single frame lands exactly on the
-    // target and the animation is cleared. The first scroll after a pause is
-    // capped at half a second.
+    // Skip past the end of the animation: the viewport lands exactly on the
+    // target. The first scroll after a pause is capped at half a second.
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(1000));
-    cx.update_editor(|editor, window, cx| {
-        let is_animating = editor.advance_smooth_scroll(window, cx);
-        assert!(!is_animating);
-        assert_eq!(editor.scroll_manager.scroll_animation_target(), None);
-        assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 8.));
+    cx.update_editor(|editor, _, cx| {
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 8.));
     });
 }
 
@@ -4029,13 +4026,14 @@ async fn test_smooth_scroll_uses_target_for_cursor_margin(cx: &mut TestAppContex
     cx.update_editor(|editor, window, cx| {
         editor.scroll_screen_with_cursor_margin(&ScrollAmount::Page(1.), window, cx);
 
-        // The viewport is still at the top, but the cursor margin must be
-        // computed against the animation's target so the cursor does not end
-        // up above the viewport when the animation finishes.
+        // The viewport is still drawn at the top, but the cursor margin must be
+        // computed against the destination so the cursor does not end up above
+        // the viewport when the animation finishes.
+        assert_eq!(editor.scroll_position(cx), point(0., 3.));
         assert_eq!(
-            editor.snapshot(window, cx).scroll_position().y,
+            visual_scroll_position(editor, cx).y,
             0.,
-            "animation should not have advanced without a frame"
+            "the viewport should still be drawn at the top"
         );
         let cursor_row = editor
             .selections
@@ -4079,27 +4077,30 @@ async fn test_smooth_scroll_retargets_from_current_position(cx: &mut TestAppCont
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(50));
-    let position_before_retarget = cx.update_editor(|editor, window, cx| {
-        editor.advance_smooth_scroll(window, cx);
-        editor.snapshot(window, cx).scroll_position()
-    });
+    let position_before_retarget =
+        cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx));
     assert!(position_before_retarget.y > 0.);
     assert!(position_before_retarget.y < 8.);
 
     cx.update_editor(|editor, window, cx| {
         editor.scroll_smoothly(point(0., 4.), window, cx);
-        assert_eq!(
-            editor.scroll_manager.scroll_animation_target(),
-            Some(point(0., 4.))
+        assert_eq!(editor.scroll_position(cx), point(0., 4.));
+        let position_after_retarget = visual_scroll_position(editor, cx);
+        assert!(
+            (position_after_retarget.y - position_before_retarget.y).abs() < 0.001,
+            "retargeting should continue from the drawn position, but moved from \
+             {} to {}",
+            position_before_retarget.y,
+            position_after_retarget.y
         );
     });
 
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(200));
-    cx.update_editor(|editor, window, cx| {
-        editor.advance_smooth_scroll(window, cx);
-        assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 4.));
+    cx.update_editor(|editor, _, cx| {
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 4.));
     });
 }
 
@@ -4149,10 +4150,9 @@ async fn test_smooth_scroll_drives_animation_frames(cx: &mut TestAppContext) {
     );
     cx.run_until_parked();
 
-    let scroll_position =
-        cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position());
-    assert!(scroll_position.y > 0.);
-    assert!(scroll_position.y < 8.);
+    let position = cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx));
+    assert!(position.y > 0.);
+    assert!(position.y < 8.);
 }
 
 #[gpui::test]
@@ -4198,11 +4198,10 @@ async fn test_smooth_scroll_reschedules_until_complete(cx: &mut TestAppContext) 
             .unwrap();
         cx.run_until_parked();
 
-        let position =
-            cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position().y);
+        let position = cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx).y);
         assert!(
             position >= previous_position,
-            "scroll position should not move backwards"
+            "drawn scroll position should not move backwards"
         );
         previous_position = position;
         frames += 1;
@@ -4258,9 +4257,8 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(50));
-    cx.update_editor(|editor, window, cx| {
-        assert!(editor.advance_smooth_scroll(window, cx));
-        let position = editor.snapshot(window, cx).scroll_position().y;
+    cx.update_editor(|editor, _, cx| {
+        let position = visual_scroll_position(editor, cx).y;
         assert!(position > 0.);
         assert!(position < 4.);
     });
@@ -4274,17 +4272,16 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(35));
-    cx.update_editor(|editor, window, cx| {
-        assert!(editor.advance_smooth_scroll(window, cx));
-        assert!(editor.snapshot(window, cx).scroll_position().y < 4.);
+    cx.update_editor(|editor, _, cx| {
+        assert!(visual_scroll_position(editor, cx).y < 4.);
     });
 
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(36));
-    cx.update_editor(|editor, window, cx| {
-        assert!(!editor.advance_smooth_scroll(window, cx));
-        assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 4.));
+    cx.update_editor(|editor, _, cx| {
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 4.));
     });
 
     // A long gap is capped at half a second.
@@ -4298,17 +4295,16 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(250));
-    cx.update_editor(|editor, window, cx| {
-        assert!(editor.advance_smooth_scroll(window, cx));
-        assert!(editor.snapshot(window, cx).scroll_position().y < 6.);
+    cx.update_editor(|editor, _, cx| {
+        assert!(visual_scroll_position(editor, cx).y < 6.);
     });
 
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(251));
-    cx.update_editor(|editor, window, cx| {
-        assert!(!editor.advance_smooth_scroll(window, cx));
-        assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 6.));
+    cx.update_editor(|editor, _, cx| {
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 6.));
     });
 }
 
@@ -4360,9 +4356,9 @@ async fn test_smooth_scroll_ignores_unchanged_target(cx: &mut TestAppContext) {
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(60));
-    cx.update_editor(|editor, window, cx| {
+    cx.update_editor(|editor, _, cx| {
         assert!(
-            editor.advance_smooth_scroll(window, cx),
+            editor.smooth_scroll_offset(cx).y > 0.,
             "the original half-second animation should still be running"
         );
     });
@@ -4397,19 +4393,15 @@ async fn test_scroll_smoothly_is_animated(cx: &mut TestAppContext) {
 
     cx.update_editor(|editor, window, cx| {
         editor.scroll_smoothly(point(0., 8.), window, cx);
-        assert_eq!(
-            editor.scroll_manager.scroll_animation_target(),
-            Some(point(0., 8.))
-        );
-        assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 0.));
+        assert_eq!(editor.scroll_position(cx), point(0., 8.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 0.));
     });
 
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(250));
-    cx.update_editor(|editor, window, cx| {
-        assert!(editor.advance_smooth_scroll(window, cx));
-        let position = editor.snapshot(window, cx).scroll_position().y;
+    cx.update_editor(|editor, _, cx| {
+        let position = visual_scroll_position(editor, cx).y;
         assert!(position > 0.);
         assert!(position < 8.);
     });
@@ -4417,9 +4409,9 @@ async fn test_scroll_smoothly_is_animated(cx: &mut TestAppContext) {
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(300));
-    cx.update_editor(|editor, window, cx| {
-        assert!(!editor.advance_smooth_scroll(window, cx));
-        assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 8.));
+    cx.update_editor(|editor, _, cx| {
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 8.));
     });
 }
 
@@ -4459,7 +4451,7 @@ async fn test_holding_down_arrow_scrolls_smoothly(cx: &mut TestAppContext) {
 
     let mut target = 0.;
     let mut previous_position =
-        cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position().y);
+        cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx).y);
     let mut saw_intermediate_frame = false;
 
     for _ in 0..4 {
@@ -4469,22 +4461,13 @@ async fn test_holding_down_arrow_scrolls_smoothly(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
 
-        let new_target = cx.update_editor(|editor, _, _| {
-            editor
-                .scroll_manager
-                .scroll_animation_target()
-                .map(|target| target.y)
-        });
-        let Some(new_target) = new_target else {
-            panic!("moving down should start a scroll animation");
-        };
+        let new_target = cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
         assert!(new_target > target);
 
-        let mut position =
-            cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position().y);
+        let mut position = cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx).y);
         assert!(
             position < new_target,
-            "the new target should not be applied immediately"
+            "the new target should not be drawn immediately"
         );
 
         // Render two frames per key repeat so intermediate positions are
@@ -4498,9 +4481,8 @@ async fn test_holding_down_arrow_scrolls_smoothly(cx: &mut TestAppContext) {
                 .unwrap();
             cx.run_until_parked();
 
-            let next_position = cx.update_editor(|editor, window, cx| {
-                editor.snapshot(window, cx).scroll_position().y
-            });
+            let next_position =
+                cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx).y);
             assert!(next_position >= position);
             assert!(next_position <= new_target);
             if next_position > position && next_position < new_target {
@@ -4528,7 +4510,7 @@ async fn test_holding_down_arrow_scrolls_smoothly(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position().y),
+        cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx).y),
         target
     );
 }
@@ -4567,14 +4549,11 @@ async fn test_instant_scroll_cancels_smooth_scroll(cx: &mut TestAppContext) {
 
     cx.update_editor(|editor, window, cx| {
         editor.set_scroll_position_internal(point(0., 2.), true, false, window, cx);
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 2.));
     });
-    assert_eq!(
-        cx.update_editor(|editor, _, _| editor.scroll_manager.scroll_animation_target()),
-        None
-    );
 
-    // Let the previously scheduled animation frame run. It must not resume the
-    // canceled animation.
+    // A later frame must not resume the canceled animation.
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(50));
@@ -4584,7 +4563,7 @@ async fn test_instant_scroll_cancels_smooth_scroll(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert_eq!(
-        cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position()),
+        cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx)),
         point(0., 2.)
     );
 }
@@ -4618,29 +4597,23 @@ async fn test_smooth_scroll_screen_is_animated(cx: &mut TestAppContext) {
 
     cx.update_editor(|editor, window, cx| {
         editor.scroll_screen(&ScrollAmount::Page(1.), window, cx);
-        assert_eq!(
-            editor.scroll_manager.scroll_animation_target(),
-            Some(point(0., 3.))
-        );
-        assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 0.));
+        assert_eq!(editor.scroll_position(cx), point(0., 3.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 0.));
     });
 
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(50));
-    let intermediate = cx.update_editor(|editor, window, cx| {
-        editor.advance_smooth_scroll(window, cx);
-        editor.snapshot(window, cx).scroll_position()
-    });
+    let intermediate = cx.update_editor(|editor, _, cx| visual_scroll_position(editor, cx));
     assert!(intermediate.y > 0.);
     assert!(intermediate.y < 3.);
 
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(1000));
-    cx.update_editor(|editor, window, cx| {
-        editor.advance_smooth_scroll(window, cx);
-        assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 3.));
+    cx.update_editor(|editor, _, cx| {
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 3.));
     });
 }
 
@@ -4672,7 +4645,7 @@ async fn test_smooth_scroll_disabled_is_instant(cx: &mut TestAppContext) {
 
     cx.update_editor(|editor, window, cx| {
         editor.scroll_screen(&ScrollAmount::Page(1.), window, cx);
-        assert_eq!(editor.scroll_manager.scroll_animation_target(), None);
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
         assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 3.));
     });
 }
