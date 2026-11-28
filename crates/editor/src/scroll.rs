@@ -29,7 +29,10 @@ use util::ResultExt;
 use workspace::{ItemId, WorkspaceId};
 
 const SCROLLBAR_SHOW_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_SMOOTH_SCROLL_DURATION: Duration = Duration::from_secs(1);
+const MAX_SMOOTH_SCROLL_DURATION: Duration = Duration::from_millis(500);
+/// Extra time added to each retarget so short scroll updates glide a little
+/// longer instead of landing within a single frame.
+const SMOOTH_SCROLL_DURATION_BIAS: Duration = Duration::from_millis(20);
 
 pub struct WasScrolled(pub(crate) bool);
 
@@ -568,10 +571,12 @@ impl ScrollManager {
         // Match the speed of the previous scroll change: if targets arrive
         // rapidly (such as while a key is held), each new animation completes
         // over roughly the same interval as the previous change. Long gaps are
-        // capped so the animation never takes longer than a second.
+        // capped so the animation never takes longer than half a second.
         let duration = self
             .last_scroll_change_at
-            .map(|last_change| now.saturating_duration_since(last_change))
+            .map(|last_change| {
+                now.saturating_duration_since(last_change) + SMOOTH_SCROLL_DURATION_BIAS
+            })
             .unwrap_or(MAX_SMOOTH_SCROLL_DURATION)
             .min(MAX_SMOOTH_SCROLL_DURATION);
 

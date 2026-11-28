@@ -3987,7 +3987,7 @@ async fn test_smooth_scroll_is_time_based_and_skips_frames(cx: &mut TestAppConte
 
     // Skip past the end of the animation: a single frame lands exactly on the
     // target and the animation is cleared. The first scroll after a pause is
-    // capped at one second.
+    // capped at half a second.
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(1000));
@@ -4246,31 +4246,34 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
         twelve
     "});
 
+    // The first change after a pause is capped at half a second.
+    cx.cx
+        .background_executor
+        .advance_clock(Duration::from_secs(2));
     cx.update_editor(|editor, window, cx| {
         editor.scroll_smoothly(point(0., 8.), window, cx);
     });
     cx.run_until_parked();
 
-    // The first change after a pause is capped at one second.
     cx.cx
         .background_executor
-        .advance_clock(Duration::from_millis(100));
+        .advance_clock(Duration::from_millis(50));
     cx.update_editor(|editor, window, cx| {
         assert!(editor.advance_smooth_scroll(window, cx));
         let position = editor.snapshot(window, cx).scroll_position().y;
         assert!(position > 0.);
-        assert!(position < 8.);
+        assert!(position < 4.);
     });
 
-    // Replacing the target uses the time since the previous change, not the
-    // remaining time of the old animation.
+    // Replacing the target uses the time since the previous change, plus the
+    // duration bias, not the remaining time of the old animation.
     cx.update_editor(|editor, window, cx| {
         editor.scroll_smoothly(point(0., 4.), window, cx);
     });
 
     cx.cx
         .background_executor
-        .advance_clock(Duration::from_millis(50));
+        .advance_clock(Duration::from_millis(35));
     cx.update_editor(|editor, window, cx| {
         assert!(editor.advance_smooth_scroll(window, cx));
         assert!(editor.snapshot(window, cx).scroll_position().y < 4.);
@@ -4278,13 +4281,13 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
 
     cx.cx
         .background_executor
-        .advance_clock(Duration::from_millis(51));
+        .advance_clock(Duration::from_millis(36));
     cx.update_editor(|editor, window, cx| {
         assert!(!editor.advance_smooth_scroll(window, cx));
         assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 4.));
     });
 
-    // A long gap is capped at one second.
+    // A long gap is capped at half a second.
     cx.cx
         .background_executor
         .advance_clock(Duration::from_secs(2));
@@ -4294,7 +4297,7 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
 
     cx.cx
         .background_executor
-        .advance_clock(Duration::from_millis(500));
+        .advance_clock(Duration::from_millis(250));
     cx.update_editor(|editor, window, cx| {
         assert!(editor.advance_smooth_scroll(window, cx));
         assert!(editor.snapshot(window, cx).scroll_position().y < 6.);
@@ -4302,7 +4305,7 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
 
     cx.cx
         .background_executor
-        .advance_clock(Duration::from_millis(501));
+        .advance_clock(Duration::from_millis(251));
     cx.update_editor(|editor, window, cx| {
         assert!(!editor.advance_smooth_scroll(window, cx));
         assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 6.));
@@ -4352,14 +4355,15 @@ async fn test_smooth_scroll_ignores_unchanged_target(cx: &mut TestAppContext) {
     );
 
     // If the unchanged target had consumed the timestamp, the animating
-    // duration would now be 50ms and it would have finished by 110ms.
+    // duration would now be 70ms (50ms elapsed plus the 20ms bias) and it
+    // would have finished by 110ms.
     cx.cx
         .background_executor
         .advance_clock(Duration::from_millis(60));
     cx.update_editor(|editor, window, cx| {
         assert!(
             editor.advance_smooth_scroll(window, cx),
-            "the original one-second animation should still be running"
+            "the original half-second animation should still be running"
         );
     });
 }
@@ -4402,7 +4406,7 @@ async fn test_scroll_smoothly_is_animated(cx: &mut TestAppContext) {
 
     cx.cx
         .background_executor
-        .advance_clock(Duration::from_millis(500));
+        .advance_clock(Duration::from_millis(250));
     cx.update_editor(|editor, window, cx| {
         assert!(editor.advance_smooth_scroll(window, cx));
         let position = editor.snapshot(window, cx).scroll_position().y;
@@ -4412,7 +4416,7 @@ async fn test_scroll_smoothly_is_animated(cx: &mut TestAppContext) {
 
     cx.cx
         .background_executor
-        .advance_clock(Duration::from_millis(600));
+        .advance_clock(Duration::from_millis(300));
     cx.update_editor(|editor, window, cx| {
         assert!(!editor.advance_smooth_scroll(window, cx));
         assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 8.));
@@ -4447,7 +4451,7 @@ async fn test_holding_down_arrow_scrolls_smoothly(cx: &mut TestAppContext) {
     "});
     cx.run_until_parked();
 
-    // Make the first target change use the one-second cap rather than an
+    // Make the first target change use the half-second cap rather than an
     // interval left over from test setup.
     cx.cx
         .background_executor
