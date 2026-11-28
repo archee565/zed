@@ -539,9 +539,9 @@ impl EditorElement {
                                 }
                             };
 
-                            // Accumulate on the last actual scroll position rather
-                            // than the rendered one, which lags behind while an
-                            // animation is in flight.
+                            // Read the live scroll position instead of the
+                            // snapshot's, which may be a frame stale and would
+                            // drop wheel deltas during a smooth scroll.
                             let current_scroll_position = editor.scroll_position(cx);
                             let x = (current_scroll_position.x
                                 * ScrollPixelOffset::from(glyph_width)

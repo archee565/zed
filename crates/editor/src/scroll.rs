@@ -360,80 +360,6 @@ impl ScrollManager {
         pos
     }
 
-    fn clamp_scroll_top(
-        &self,
-        scroll_top: ScrollOffset,
-        scroll_beyond_last_line: ScrollBeyondLastLine,
-        map: &DisplaySnapshot,
-    ) -> ScrollOffset {
-        let scroll_top = scroll_top.max(0.);
-        match scroll_beyond_last_line {
-            ScrollBeyondLastLine::OnePage => scroll_top,
-            ScrollBeyondLastLine::Off => {
-                if let Some(height_in_lines) = self.visible_line_count {
-                    let max_row = map.max_point().row().as_f64();
-                    scroll_top.min(max_row - height_in_lines + 1.).max(0.)
-                } else {
-                    scroll_top
-                }
-            }
-            ScrollBeyondLastLine::VerticalScrollMargin => {
-                if let Some(height_in_lines) = self.visible_line_count {
-                    let max_row = map.max_point().row().as_f64();
-                    scroll_top
-                        .min(max_row - height_in_lines + 1. + self.vertical_scroll_margin)
-                        .max(0.)
-                } else {
-                    scroll_top
-                }
-            }
-        }
-    }
-
-    fn clamp_scroll_position(
-        &self,
-        scroll_position: gpui::Point<ScrollOffset>,
-        scroll_beyond_last_line: ScrollBeyondLastLine,
-        map: &DisplaySnapshot,
-    ) -> gpui::Point<ScrollOffset> {
-        let mut x = scroll_position.x.max(0.);
-        if let Some(max_x) = self.scroll_max_x {
-            x = x.min(max_x);
-        }
-        point(
-            x,
-            self.clamp_scroll_top(scroll_position.y, scroll_beyond_last_line, map),
-        )
-    }
-
-    fn scroll_anchor_for_position(
-        &self,
-        scroll_position: gpui::Point<ScrollOffset>,
-        map: &DisplaySnapshot,
-        scroll_beyond_last_line: ScrollBeyondLastLine,
-    ) -> (ScrollAnchor, u32) {
-        let scroll_top = self.clamp_scroll_top(scroll_position.y, scroll_beyond_last_line, map);
-        let scroll_top_row = DisplayRow(scroll_top as u32);
-        let scroll_top_buffer_point = map
-            .clip_point(
-                DisplayPoint::new(scroll_top_row, scroll_position.x.max(0.) as u32),
-                Bias::Left,
-            )
-            .to_point(map);
-        let top_anchor = map.buffer_snapshot().anchor_before(scroll_top_buffer_point);
-
-        (
-            ScrollAnchor {
-                anchor: top_anchor,
-                offset: point(
-                    scroll_position.x.max(0.),
-                    scroll_top - top_anchor.to_display_point(map).row().as_f64(),
-                ),
-            },
-            scroll_top_buffer_point.row,
-        )
-    }
-
     /// How far the viewport is currently drawn from the scroll anchor.
     pub(crate) fn smooth_scroll_offset(&self, now: Instant, cx: &App) -> gpui::Point<ScrollOffset> {
         self.anchor
@@ -493,10 +419,7 @@ impl ScrollManager {
         }
     }
 
-    fn note_scroll_change(&mut self, now: Instant) {
-        self.last_scroll_change_at = Some(now);
-    }
-
+    #[allow(clippy::too_many_arguments)]
     fn set_scroll_position(
         &mut self,
         scroll_position: gpui::Point<ScrollOffset>,
@@ -507,15 +430,60 @@ impl ScrollManager {
         workspace_id: Option<WorkspaceId>,
         window: &mut Window,
         cx: &mut Context<Editor>,
-        now: Instant,
+        animate: bool,
     ) -> WasScrolled {
-        let (anchor, top_row) =
-            self.scroll_anchor_for_position(scroll_position, map, scroll_beyond_last_line);
+        let now = cx.background_executor().now();
+        let (drawn_position, animation_in_flight, duration) = if animate {
+            (
+                self.scroll_position(map, cx) - self.smooth_scroll_offset(now, cx),
+                self.smooth_scroll_is_active(now, cx),
+                self.next_smooth_scroll_duration(now),
+            )
+        } else {
+            (point(0., 0.), false, Duration::ZERO)
+        };
+
+        let scroll_top = scroll_position.y.max(0.);
+        let scroll_top = match scroll_beyond_last_line {
+            ScrollBeyondLastLine::OnePage => scroll_top,
+            ScrollBeyondLastLine::Off => {
+                if let Some(height_in_lines) = self.visible_line_count {
+                    let max_row = map.max_point().row().as_f64();
+                    scroll_top.min(max_row - height_in_lines + 1.).max(0.)
+                } else {
+                    scroll_top
+                }
+            }
+            ScrollBeyondLastLine::VerticalScrollMargin => {
+                if let Some(height_in_lines) = self.visible_line_count {
+                    let max_row = map.max_point().row().as_f64();
+                    scroll_top
+                        .min(max_row - height_in_lines + 1. + self.vertical_scroll_margin)
+                        .max(0.)
+                } else {
+                    scroll_top
+                }
+            }
+        };
+        let scroll_top_row = DisplayRow(scroll_top as u32);
+        let scroll_top_buffer_point = map
+            .clip_point(
+                DisplayPoint::new(scroll_top_row, scroll_position.x as u32),
+                Bias::Left,
+            )
+            .to_point(map);
+        let top_anchor = map.buffer_snapshot().anchor_before(scroll_top_buffer_point);
 
         let was_scrolled = self.set_anchor(
-            anchor,
+            ScrollAnchor {
+                anchor: top_anchor,
+                offset: point(
+                    scroll_position.x.max(0.),
+                    scroll_top - top_anchor.to_display_point(map).row().as_f64(),
+                ),
+            },
             map,
-            top_row,
+            scroll_top_buffer_point.row,
             local,
             autoscroll,
             workspace_id,
@@ -524,6 +492,17 @@ impl ScrollManager {
         );
         if was_scrolled.0 {
             self.last_scroll_change_at = Some(now);
+            if animate {
+                let target_position = self.scroll_position(map, cx);
+                self.start_smooth_scroll(
+                    drawn_position,
+                    target_position,
+                    duration,
+                    animation_in_flight,
+                    now,
+                    cx,
+                );
+            }
         }
         was_scrolled
     }
@@ -539,34 +518,6 @@ impl ScrollManager {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> WasScrolled {
-        self.set_anchor_internal(
-            anchor,
-            display_map,
-            top_row,
-            local,
-            autoscroll,
-            workspace_id,
-            window,
-            cx,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn set_anchor_internal(
-        &mut self,
-        anchor: ScrollAnchor,
-        display_map: &DisplaySnapshot,
-        top_row: u32,
-        local: bool,
-        autoscroll: bool,
-        workspace_id: Option<WorkspaceId>,
-        window: &mut Window,
-        cx: &mut Context<Editor>,
-    ) -> WasScrolled {
-        // Any explicit scroll cancels an in-flight smooth scroll.
-        self.anchor
-            .update(cx, |shared, _| shared.smooth_scroll = None);
-
         let adjusted_anchor = if self.forbid_vertical_scroll {
             let current = self.anchor.read(cx);
             ScrollAnchor {
@@ -588,6 +539,9 @@ impl ScrollManager {
         self.anchor.update(cx, |shared, _| {
             shared.scroll_anchor = adjusted_anchor;
             shared.display_map_id = Some(display_map.display_map_id);
+            // Any scroll that changes the anchor cancels an in-flight smooth
+            // scroll instead of easing from the new position.
+            shared.smooth_scroll = None;
         });
         cx.emit(EditorEvent::ScrollPositionChanged { local, autoscroll });
         self.show_scrollbars(window, cx);
@@ -796,96 +750,25 @@ impl Editor {
             .smooth_scroll_offset(cx.background_executor().now(), cx)
     }
 
-    /// Scrolls to the given position, animating if smooth scrolling is enabled.
+    /// Scrolls to the given position. The scroll anchor moves immediately, and
+    /// the viewport is drawn easing towards it while smooth scrolling is
+    /// enabled.
     pub(crate) fn scroll_smoothly(
         &mut self,
         scroll_position: gpui::Point<ScrollOffset>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> WasScrolled {
-        self.scroll_smoothly_with_metadata(scroll_position, true, false, window, cx)
-    }
-
-    /// Scrolls to the given position. The scroll anchor moves immediately, and
-    /// the viewport is drawn easing towards it while smooth scrolling is
-    /// enabled.
-    pub(crate) fn scroll_smoothly_with_metadata(
-        &mut self,
-        scroll_position: gpui::Point<ScrollOffset>,
-        local: bool,
-        autoscroll: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> WasScrolled {
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
-        if !self.can_animate_scroll() {
-            return self.set_scroll_position_taking_display_map(
-                scroll_position,
-                local,
-                autoscroll,
-                display_map,
-                window,
-                cx,
-            );
-        }
-
-        hide_hover(self, cx);
-        self.scroll_manager.show_scrollbars(window, cx);
-        self.edit_prediction_preview
-            .set_previous_scroll_position(None);
-
-        let now = cx.background_executor().now();
-        let current_position = self.scroll_manager.scroll_position(&display_map, cx);
-        let current_offset = self.scroll_manager.smooth_scroll_offset(now, cx);
-        let drawn_position = current_position - current_offset;
-        let animation_in_flight = self.scroll_manager.smooth_scroll_is_active(now, cx);
-
-        let mut target = scroll_position;
-        if self.scroll_manager.forbid_vertical_scroll {
-            target.y = current_position.y;
-        }
-        let target = self.scroll_manager.clamp_scroll_position(
-            target,
-            self.scroll_beyond_last_line(cx),
-            &display_map,
-        );
-
-        if animation_in_flight {
-            if current_position == target {
-                return WasScrolled(false);
-            }
-            if drawn_position == target {
-                self.scroll_manager.note_scroll_change(now);
-                self.scroll_manager.clear_smooth_scroll(cx);
-                return WasScrolled(false);
-            }
-        } else if current_position == target {
-            return WasScrolled(false);
-        }
-
-        // Match the speed of the previous scroll change, measured before the
-        // scroll below updates the timestamp.
-        let duration = self.scroll_manager.next_smooth_scroll_duration(now);
-
-        let was_scrolled = self.set_scroll_position_taking_display_map(
-            target,
-            local,
-            autoscroll,
+        self.set_scroll_position_taking_display_map(
+            scroll_position,
+            true,
+            false,
+            true,
             display_map,
             window,
             cx,
-        );
-        if was_scrolled.0 {
-            self.scroll_manager.start_smooth_scroll(
-                drawn_position,
-                target,
-                duration,
-                animation_in_flight,
-                now,
-                cx,
-            );
-        }
-        was_scrolled
+        )
     }
 
     pub(crate) fn scroll_beyond_last_line(&self, cx: &App) -> ScrollBeyondLastLine {
@@ -947,8 +830,17 @@ impl Editor {
         if self.scroll_manager.forbid_vertical_scroll {
             delta.y = 0.0;
         }
-        let position = self.scroll_position(cx) + delta.map(f64::from);
-        self.scroll_smoothly(position, window, cx);
+        let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
+        let position = self.scroll_manager.scroll_position(&display_map, cx) + delta.map(f64::from);
+        self.set_scroll_position_taking_display_map(
+            position,
+            true,
+            false,
+            true,
+            display_map,
+            window,
+            cx,
+        );
     }
 
     /// Sets the scroll position synchronously.
@@ -1005,10 +897,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> WasScrolled {
         let map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
+        // Autoscrolls animate; the public synchronous path does not.
+        let animate = autoscroll;
         let was_scrolled = self.set_scroll_position_taking_display_map(
             scroll_position,
             local,
             autoscroll,
+            animate,
             map,
             window,
             cx,
@@ -1022,6 +917,7 @@ impl Editor {
         scroll_position: gpui::Point<ScrollOffset>,
         local: bool,
         autoscroll: bool,
+        animate: bool,
         display_map: DisplaySnapshot,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1039,7 +935,6 @@ impl Editor {
             scroll_position
         };
         let scroll_beyond_last_line = self.scroll_beyond_last_line(cx);
-        let now = cx.background_executor().now();
         self.scroll_manager.set_scroll_position(
             adjusted_position,
             &display_map,
@@ -1049,7 +944,7 @@ impl Editor {
             workspace_id,
             window,
             cx,
-            now,
+            animate && self.can_animate_scroll(),
         )
     }
 

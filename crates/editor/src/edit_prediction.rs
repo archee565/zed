@@ -793,11 +793,9 @@ impl Editor {
             if let (Some(previous_scroll_position), Some(position_map)) =
                 (previous_scroll_position, self.last_position_map.as_ref())
             {
-                self.set_scroll_position_internal(
+                self.set_scroll_position(
                     previous_scroll_position
                         .scroll_position(&position_map.snapshot.display_snapshot),
-                    true,
-                    false,
                     window,
                     cx,
                 );
