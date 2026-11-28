@@ -984,10 +984,6 @@ impl Editor {
             )
     }
 
-    fn should_smooth_scroll(&self, display_map: &DisplaySnapshot) -> bool {
-        self.can_animate_scroll() && display_map.companion_snapshot().is_none()
-    }
-
     pub(crate) fn settled_scroll_position(
         &self,
         cx: &mut Context<Self>,
@@ -1019,7 +1015,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> WasScrolled {
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
-        if !self.should_smooth_scroll(&display_map) {
+        if !self.can_animate_scroll() {
             return self.set_scroll_position_taking_display_map(
                 scroll_position,
                 local,
@@ -1220,12 +1216,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
-        if self.scroll_manager.smooth_scroll {
-            let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
-            if self.should_smooth_scroll(&display_map) {
-                self.scroll_smoothly(point(0., row.0 as f64), window, cx);
-                return;
-            }
+        if self.can_animate_scroll() {
+            self.scroll_smoothly(point(0., row.0 as f64), window, cx);
+            return;
         }
 
         let snapshot = self.snapshot(window, cx).display_snapshot;

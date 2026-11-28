@@ -1160,10 +1160,17 @@ impl SplittableEditor {
         }
     }
 
-    fn unsplit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn unsplit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(lhs) = self.lhs.take() else {
             return;
         };
+
+        // Settle any in-flight smooth scroll before converting the shared anchor,
+        // otherwise the converted anchor would point at an intermediate row.
+        lhs.editor
+            .update(cx, |editor, cx| editor.finish_smooth_scroll(window, cx));
+        self.rhs_editor
+            .update(cx, |editor, cx| editor.finish_smooth_scroll(window, cx));
 
         // Converting an anchor set by the other side relies on split state that the teardown below removes.
         Self::unshare_scroll_anchors(&lhs.editor, &self.rhs_editor, cx);
@@ -4586,6 +4593,110 @@ mod tests {
             lhs_pos.x, rhs_pos.x,
             "LHS should have same horizontal scroll position as RHS after autoscroll"
         )
+    }
+
+    #[gpui::test]
+    async fn test_smooth_scroll_moves_both_sides(cx: &mut gpui::TestAppContext) {
+        use crate::test::editor_content_with_blocks_and_size;
+        use gpui::size;
+        use rope::Point;
+
+        let (editor, mut cx) = init_test(cx, SoftWrap::None, DiffViewStyle::Split).await;
+
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.smooth_scroll = Some(settings::SmoothScrollContent {
+                        enabled: Some(true),
+                    });
+                });
+            });
+        });
+
+        let content = (0..50)
+            .map(|row| format!("line {row}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (buffer, diff) = buffer_with_diff(&content, &content, &mut cx);
+
+        editor.update(cx, |editor, cx| {
+            let path = PathKey::sorted(0);
+            editor.update_excerpts_for_path(
+                path,
+                buffer.clone(),
+                vec![Point::new(0, 0)..buffer.read(cx).max_point()],
+                0,
+                diff.clone(),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let (rhs_editor, lhs_editor) = editor.update(cx, |editor, _cx| {
+            let lhs = editor.lhs.as_ref().expect("should have lhs editor");
+            (editor.rhs_editor.clone(), lhs.editor.clone())
+        });
+
+        let draw_size = size(px(300.), px(300.));
+        let _ = editor_content_with_blocks_and_size(&rhs_editor, draw_size, &mut cx);
+        let _ = editor_content_with_blocks_and_size(&lhs_editor, draw_size, &mut cx);
+        cx.run_until_parked();
+
+        rhs_editor.update_in(cx, |editor, window, cx| {
+            editor.scroll_smoothly(gpui::Point::new(0., 20.), window, cx);
+            assert_eq!(
+                editor.scroll_manager.scroll_animation_target(),
+                Some(gpui::Point::new(0., 20.))
+            );
+        });
+
+        // Partway through the animation both sides must show the same row.
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(50));
+        let rhs_pos = rhs_editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.advance_smooth_scroll(window, cx));
+            editor.snapshot(window, cx).scroll_position()
+        });
+        let lhs_pos = lhs_editor.update_in(cx, |editor, window, cx| {
+            editor.snapshot(window, cx).scroll_position()
+        });
+        assert!(rhs_pos.y > 0.);
+        assert!(rhs_pos.y < 20.);
+        assert_eq!(
+            lhs_pos.y, rhs_pos.y,
+            "both sides should scroll together while animating"
+        );
+
+        // A single late frame lands on the target on both sides.
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(1000));
+        rhs_editor.update_in(cx, |editor, window, cx| {
+            assert!(!editor.advance_smooth_scroll(window, cx));
+            assert_eq!(editor.snapshot(window, cx).scroll_position().y, 20.);
+        });
+        let lhs_pos = lhs_editor.update_in(cx, |editor, window, cx| {
+            editor.snapshot(window, cx).scroll_position()
+        });
+        assert_eq!(lhs_pos.y, 20.);
+
+        // Unsplitting mid-animation settles on the target instead of freezing
+        // at an intermediate row.
+        rhs_editor.update_in(cx, |editor, window, cx| {
+            editor.scroll_smoothly(gpui::Point::new(0., 35.), window, cx);
+        });
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(50));
+        rhs_editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.advance_smooth_scroll(window, cx));
+            assert!(editor.snapshot(window, cx).scroll_position().y < 35.);
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.unsplit(window, cx);
+        });
+        let rhs_pos = rhs_editor.update_in(cx, |editor, window, cx| {
+            editor.snapshot(window, cx).scroll_position()
+        });
+        assert_eq!(rhs_pos.y, 35.);
     }
 
     #[gpui::test]

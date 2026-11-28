@@ -162,6 +162,14 @@ pub fn test_settings() -> &'static str {
             }),
             &mut value,
         );
+        // Smooth scrolling is time-based; tests that don't exercise it should
+        // observe settled positions immediately.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({
+                "smooth_scroll": { "enabled": false },
+            }),
+            &mut value,
+        );
         value.as_object_mut().unwrap().remove("languages");
         serde_json::to_string(&value).unwrap()
     });
