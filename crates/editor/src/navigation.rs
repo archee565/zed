@@ -1596,7 +1596,7 @@ impl Editor {
             return;
         }
 
-        let current_scroll_position = self.scroll_position(cx);
+        let current_scroll_position = self.settled_scroll_position(cx);
         let mut scroll = None;
 
         if direction == ExpandExcerptDirection::Down {

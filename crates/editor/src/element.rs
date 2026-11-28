@@ -6258,13 +6258,14 @@ impl EditorElement {
                         if (hitbox.origin.along(axis)..hitbox.bottom_right().along(axis))
                             .contains(&old_position)
                         {
-                            let position = editor.scroll_position(cx).apply_along(axis, |p| {
-                                (p + ScrollOffset::from(
-                                    (new_position - old_position) / *text_unit_size,
-                                ))
-                                .max(0.)
-                            });
-                            editor.set_scroll_position(position, window, cx);
+                            let position =
+                                editor.settled_scroll_position(cx).apply_along(axis, |p| {
+                                    (p + ScrollOffset::from(
+                                        (new_position - old_position) / *text_unit_size,
+                                    ))
+                                    .max(0.)
+                                });
+                            editor.scroll_smoothly(position, window, cx);
                         }
 
                         editor.scroll_manager.show_scrollbars(window, cx);
@@ -6354,10 +6355,10 @@ impl EditorElement {
                             );
 
                             let position = editor
-                                .scroll_position(cx)
+                                .settled_scroll_position(cx)
                                 .apply_along(axis, |_| start_position as ScrollOffset);
 
-                            editor.set_scroll_position(position, window, cx);
+                            editor.scroll_smoothly(position, window, cx);
                         } else {
                             editor.scroll_manager.show_scrollbars(window, cx);
                         }
@@ -6779,15 +6780,17 @@ impl EditorElement {
                                     ..minimap_hitbox.bottom_right().along(minimap_axis))
                                     .contains(&old_position)
                             {
-                                let position =
-                                    editor.scroll_position(cx).apply_along(minimap_axis, |p| {
+                                let position = editor.settled_scroll_position(cx).apply_along(
+                                    minimap_axis,
+                                    |p| {
                                         (p + ScrollPixelOffset::from(
                                             (new_position - old_position) / pixels_per_line,
                                         ))
                                         .max(0.)
-                                    });
+                                    },
+                                );
 
-                                editor.set_scroll_position(position, window, cx);
+                                editor.scroll_smoothly(position, window, cx);
                             }
                             cx.stop_propagation();
                         } else if minimap_hitbox.is_hovered(window) {
@@ -6868,9 +6871,9 @@ impl EditorElement {
                                 .min(layout.max_scroll_top);
 
                                 let scroll_position = editor
-                                    .scroll_position(cx)
+                                    .settled_scroll_position(cx)
                                     .apply_along(minimap_axis, |_| scroll_offset);
-                                editor.set_scroll_position(scroll_position, window, cx);
+                                editor.scroll_smoothly(scroll_position, window, cx);
                             }
 
                             editor.scroll_manager.set_is_dragging_minimap(cx);

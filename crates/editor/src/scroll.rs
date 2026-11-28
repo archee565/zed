@@ -29,7 +29,7 @@ use util::ResultExt;
 use workspace::{ItemId, WorkspaceId};
 
 const SCROLLBAR_SHOW_INTERVAL: Duration = Duration::from_secs(1);
-pub(crate) const SMOOTH_SCROLL_DURATION: Duration = Duration::from_millis(100);
+const MAX_SMOOTH_SCROLL_DURATION: Duration = Duration::from_secs(1);
 
 pub struct WasScrolled(pub(crate) bool);
 
@@ -150,6 +150,9 @@ pub(crate) struct ScrollAnimation {
     target_position: gpui::Point<ScrollOffset>,
     start_time: Instant,
     duration: Duration,
+    linear: bool,
+    local: bool,
+    autoscroll: bool,
 }
 
 impl ScrollAnimation {
@@ -158,12 +161,18 @@ impl ScrollAnimation {
         target_position: gpui::Point<ScrollOffset>,
         start_time: Instant,
         duration: Duration,
+        linear: bool,
+        local: bool,
+        autoscroll: bool,
     ) -> Self {
         Self {
             start_position,
             target_position,
             start_time,
             duration,
+            linear,
+            local,
+            autoscroll,
         }
     }
 
@@ -181,7 +190,11 @@ impl ScrollAnimation {
 
     fn position_at(&self, now: Instant) -> gpui::Point<ScrollOffset> {
         let progress = self.progress_at(now);
-        let eased = gpui::ease_out_quint()(progress) as ScrollOffset;
+        let eased = if self.linear {
+            progress as ScrollOffset
+        } else {
+            gpui::ease_out_quint()(progress) as ScrollOffset
+        };
         point(
             self.start_position.x + (self.target_position.x - self.start_position.x) * eased,
             self.start_position.y + (self.target_position.y - self.start_position.y) * eased,
@@ -195,7 +208,11 @@ impl ScrollAnimation {
 
 pub(crate) enum ScrollAnimationFrame {
     Animating(gpui::Point<ScrollOffset>),
-    Finished(gpui::Point<ScrollOffset>),
+    Finished {
+        position: gpui::Point<ScrollOffset>,
+        local: bool,
+        autoscroll: bool,
+    },
 }
 
 pub struct ScrollManager {
@@ -227,6 +244,7 @@ pub struct ScrollManager {
     forbid_vertical_scroll: bool,
     minimap_thumb_state: Option<ScrollbarThumbState>,
     scroll_animation: Option<ScrollAnimation>,
+    last_scroll_change_at: Option<Instant>,
     animation_frame_scheduled: bool,
     animation_frame_generation: u64,
     last_prepaint_at: Option<Instant>,
@@ -258,6 +276,7 @@ impl ScrollManager {
             forbid_vertical_scroll: false,
             minimap_thumb_state: None,
             scroll_animation: None,
+            last_scroll_change_at: None,
             animation_frame_scheduled: false,
             animation_frame_generation: 0,
             last_prepaint_at: None,
@@ -486,6 +505,31 @@ impl ScrollManager {
             .map(|animation| animation.target_position())
     }
 
+    pub(crate) fn scroll_animation_metadata(&self) -> Option<(bool, bool)> {
+        self.scroll_animation
+            .as_ref()
+            .map(|animation| (animation.local, animation.autoscroll))
+    }
+
+    /// The anchor offset the scroll position is settling towards. Unlike
+    /// [`offset`](Self::offset), this does not lag behind while an animation is
+    /// in flight.
+    pub(crate) fn settled_offset(
+        &self,
+        snapshot: &DisplaySnapshot,
+        scroll_beyond_last_line: ScrollBeyondLastLine,
+        cx: &App,
+    ) -> gpui::Point<f64> {
+        match self.scroll_animation_target() {
+            Some(target) => {
+                let (anchor, _) =
+                    self.scroll_anchor_for_position(target, snapshot, scroll_beyond_last_line);
+                anchor.offset
+            }
+            None => self.offset(cx),
+        }
+    }
+
     pub(crate) fn cancel_scroll_animation(&mut self) {
         self.scroll_animation = None;
         self.animation_frame_generation = self.animation_frame_generation.wrapping_add(1);
@@ -498,32 +542,55 @@ impl ScrollManager {
         &mut self,
         current_position: gpui::Point<ScrollOffset>,
         target_position: gpui::Point<ScrollOffset>,
+        local: bool,
+        autoscroll: bool,
         now: Instant,
-    ) {
-        if let Some(animation) = self.scroll_animation.as_mut() {
+    ) -> bool {
+        let (start_position, linear) = if let Some(animation) = self.scroll_animation {
             if animation.target_position() == target_position {
-                return;
+                return false;
             }
 
-            // Retarget from the position that is correct for the current time so
-            // that a burst of events never restarts the animation from a stale
-            // frame.
-            animation.start_position = animation.position_at(now);
-            animation.target_position = target_position;
-            animation.start_time = now;
-            animation.duration = SMOOTH_SCROLL_DURATION;
-        } else if current_position != target_position {
-            self.animation_frame_generation = self.animation_frame_generation.wrapping_add(1);
-            self.animation_frame_scheduled = false;
-            self.last_animation_tick_at = None;
-            self.force_animation_refresh = false;
-            self.scroll_animation = Some(ScrollAnimation::new(
-                current_position,
-                target_position,
-                now,
-                SMOOTH_SCROLL_DURATION,
-            ));
-        }
+            let start_position = animation.position_at(now);
+            if start_position == target_position {
+                self.last_scroll_change_at = Some(now);
+                self.cancel_scroll_animation();
+                return false;
+            }
+            (start_position, true)
+        } else {
+            if current_position == target_position {
+                return false;
+            }
+            (current_position, false)
+        };
+
+        // Match the speed of the previous scroll change: if targets arrive
+        // rapidly (such as while a key is held), each new animation completes
+        // over roughly the same interval as the previous change. Long gaps are
+        // capped so the animation never takes longer than a second.
+        let duration = self
+            .last_scroll_change_at
+            .map(|last_change| now.saturating_duration_since(last_change))
+            .unwrap_or(MAX_SMOOTH_SCROLL_DURATION)
+            .min(MAX_SMOOTH_SCROLL_DURATION);
+
+        // Every new target replaces the in-flight animation instead of
+        // extending it. If a frame is already queued it will advance the new
+        // animation; otherwise `schedule_animation_frame` queues one.
+        self.last_animation_tick_at = None;
+        self.force_animation_refresh = false;
+        self.scroll_animation = Some(ScrollAnimation::new(
+            start_position,
+            target_position,
+            now,
+            duration,
+            linear,
+            local,
+            autoscroll,
+        ));
+        self.last_scroll_change_at = Some(now);
+        true
     }
 
     pub(crate) fn advance_scroll_animation(
@@ -533,7 +600,11 @@ impl ScrollManager {
         let animation = self.scroll_animation?;
         if animation.is_finished_at(now) {
             self.scroll_animation = None;
-            Some(ScrollAnimationFrame::Finished(animation.target_position()))
+            Some(ScrollAnimationFrame::Finished {
+                position: animation.target_position(),
+                local: animation.local,
+                autoscroll: animation.autoscroll,
+            })
         } else {
             Some(ScrollAnimationFrame::Animating(animation.position_at(now)))
         }
@@ -569,6 +640,8 @@ impl ScrollManager {
         scroll_position: gpui::Point<ScrollOffset>,
         map: &DisplaySnapshot,
         scroll_beyond_last_line: ScrollBeyondLastLine,
+        local: bool,
+        autoscroll: bool,
         workspace_id: Option<WorkspaceId>,
         window: &mut Window,
         cx: &mut Context<Editor>,
@@ -579,8 +652,8 @@ impl ScrollManager {
             anchor,
             map,
             top_row,
-            true,
-            false,
+            local,
+            autoscroll,
             workspace_id,
             window,
             cx,
@@ -613,11 +686,12 @@ impl ScrollManager {
         workspace_id: Option<WorkspaceId>,
         window: &mut Window,
         cx: &mut Context<Editor>,
+        now: Instant,
     ) -> WasScrolled {
         let (anchor, top_row) =
             self.scroll_anchor_for_position(scroll_position, map, scroll_beyond_last_line);
 
-        self.set_anchor(
+        let was_scrolled = self.set_anchor(
             anchor,
             map,
             top_row,
@@ -626,7 +700,11 @@ impl ScrollManager {
             workspace_id,
             window,
             cx,
-        )
+        );
+        if was_scrolled.0 {
+            self.last_scroll_change_at = Some(now);
+        }
+        was_scrolled
     }
 
     fn set_anchor(
@@ -916,25 +994,35 @@ impl Editor {
     }
 
     /// Scrolls to the given position, animating if smooth scrolling is enabled.
-    ///
-    /// Callers that need an immediate jump should use [`Editor::set_scroll_position`].
     pub(crate) fn scroll_smoothly(
         &mut self,
         scroll_position: gpui::Point<ScrollOffset>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> WasScrolled {
+        self.scroll_smoothly_with_metadata(scroll_position, true, false, window, cx)
+    }
+
+    /// Scrolls to the given position, carrying the source flags through to the
+    /// event emitted when the animation settles.
+    pub(crate) fn scroll_smoothly_with_metadata(
+        &mut self,
+        scroll_position: gpui::Point<ScrollOffset>,
+        local: bool,
+        autoscroll: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> WasScrolled {
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
         if !self.should_smooth_scroll(&display_map) {
-            self.set_scroll_position_taking_display_map(
+            return self.set_scroll_position_taking_display_map(
                 scroll_position,
-                true,
-                false,
+                local,
+                autoscroll,
                 display_map,
                 window,
                 cx,
             );
-            return;
         }
 
         hide_hover(self, cx);
@@ -942,7 +1030,10 @@ impl Editor {
         self.edit_prediction_preview
             .set_previous_scroll_position(None);
 
-        let current_position = self.scroll_manager.scroll_position(&display_map, cx);
+        let current_position = self
+            .scroll_manager
+            .scroll_animation_target()
+            .unwrap_or_else(|| self.scroll_manager.scroll_position(&display_map, cx));
         let mut target = scroll_position;
         if self.scroll_manager.forbid_vertical_scroll {
             target.y = current_position.y;
@@ -953,10 +1044,17 @@ impl Editor {
             &display_map,
         );
 
-        self.scroll_manager
-            .scroll_to(current_position, target, cx.background_executor().now());
-        self.scroll_manager.schedule_animation_frame(window, cx);
-        cx.notify();
+        let now = cx.background_executor().now();
+        if self
+            .scroll_manager
+            .scroll_to(current_position, target, local, autoscroll, now)
+        {
+            self.scroll_manager.schedule_animation_frame(window, cx);
+            cx.notify();
+            WasScrolled(true)
+        } else {
+            WasScrolled(false)
+        }
     }
 
     /// Advances an in-flight smooth scroll and ensures the editor repaints.
@@ -1009,12 +1107,18 @@ impl Editor {
 
                 true
             }
-            ScrollAnimationFrame::Finished(position) => {
+            ScrollAnimationFrame::Finished {
+                position,
+                local,
+                autoscroll,
+            } => {
                 let workspace_id = self.workspace.as_ref().and_then(|workspace| workspace.1);
                 self.scroll_manager.commit_scroll_position(
                     position,
                     &display_map,
                     scroll_beyond_last_line,
+                    local,
+                    autoscroll,
                     workspace_id,
                     window,
                     cx,
@@ -1083,11 +1187,13 @@ impl Editor {
         if self.scroll_manager.forbid_vertical_scroll {
             delta.y = 0.0;
         }
-        let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
-        let position = self.scroll_manager.scroll_position(&display_map, cx) + delta.map(f64::from);
-        self.set_scroll_position_taking_display_map(position, true, false, display_map, window, cx);
+        let position = self.settled_scroll_position(cx) + delta.map(f64::from);
+        self.scroll_smoothly(position, window, cx);
     }
 
+    /// Sets the scroll position synchronously.
+    ///
+    /// User scroll interactions use `scroll_smoothly` instead.
     pub fn set_scroll_position(
         &mut self,
         scroll_position: gpui::Point<ScrollOffset>,
@@ -1096,7 +1202,7 @@ impl Editor {
     ) -> WasScrolled {
         let mut position = scroll_position;
         if self.scroll_manager.forbid_vertical_scroll {
-            let current_position = self.scroll_position(cx);
+            let current_position = self.settled_scroll_position(cx);
             position.y = current_position.y;
         }
         self.set_scroll_position_internal(position, true, false, window, cx)
@@ -1132,6 +1238,7 @@ impl Editor {
         );
     }
 
+    /// Updates the scroll position synchronously, bypassing smooth scrolling.
     pub(crate) fn set_scroll_position_internal(
         &mut self,
         scroll_position: gpui::Point<ScrollOffset>,
@@ -1175,6 +1282,7 @@ impl Editor {
             scroll_position
         };
         let scroll_beyond_last_line = self.scroll_beyond_last_line(cx);
+        let now = cx.background_executor().now();
         self.scroll_manager.set_scroll_position(
             adjusted_position,
             &display_map,
@@ -1184,6 +1292,7 @@ impl Editor {
             workspace_id,
             window,
             cx,
+            now,
         )
     }
 
@@ -1436,6 +1545,10 @@ impl Editor {
         let Some(target) = self.scroll_manager.scroll_animation_target() else {
             return;
         };
+        let (local, autoscroll) = self
+            .scroll_manager
+            .scroll_animation_metadata()
+            .unwrap_or((true, false));
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
         let scroll_beyond_last_line = self.scroll_beyond_last_line(cx);
         let workspace_id = self.workspace.as_ref().and_then(|workspace| workspace.1);
@@ -1443,6 +1556,8 @@ impl Editor {
             target,
             &display_map,
             scroll_beyond_last_line,
+            local,
+            autoscroll,
             workspace_id,
             window,
             cx,

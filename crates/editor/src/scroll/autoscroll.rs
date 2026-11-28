@@ -129,7 +129,11 @@ impl Editor {
         let viewport_height = bounds.size.height;
         let visible_lines = ScrollOffset::from(viewport_height / line_height);
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
-        let mut scroll_position = self.scroll_manager.scroll_position(&display_map, cx);
+        let mut scroll_position = if self.scroll_manager.smooth_scroll {
+            self.settled_scroll_position(cx)
+        } else {
+            self.scroll_manager.scroll_position(&display_map, cx)
+        };
         let original_y = scroll_position.y;
         if let Some(last_bounds) = self.expect_bounds_change.take()
             && scroll_position.y != 0.
@@ -145,7 +149,7 @@ impl Editor {
         }
 
         let editor_was_scrolled = if original_y != scroll_position.y {
-            self.set_scroll_position(scroll_position, window, cx)
+            self.set_scroll_position_internal(scroll_position, true, false, window, cx)
         } else {
             WasScrolled(false)
         };
@@ -205,17 +209,23 @@ impl Editor {
 
         let strategy = match autoscroll {
             Autoscroll::Strategy(strategy, _) => strategy,
-            Autoscroll::Next => self
-                .scroll_manager
-                .last_autoscroll
-                .as_ref()
-                .filter(|(offset, last_target_top, last_target_bottom, _)| {
-                    self.scroll_manager.offset(cx) == *offset
-                        && target_top == *last_target_top
-                        && target_bottom == *last_target_bottom
-                })
-                .map(|(_, _, _, strategy)| strategy.next())
-                .unwrap_or_default(),
+            Autoscroll::Next => {
+                let settled_offset = self.scroll_manager.settled_offset(
+                    &display_map,
+                    self.scroll_beyond_last_line(cx),
+                    cx,
+                );
+                self.scroll_manager
+                    .last_autoscroll
+                    .as_ref()
+                    .filter(|(offset, last_target_top, last_target_bottom, _)| {
+                        settled_offset == *offset
+                            && target_top == *last_target_top
+                            && target_bottom == *last_target_bottom
+                    })
+                    .map(|(_, _, _, strategy)| strategy.next())
+                    .unwrap_or_default()
+            }
         };
         if let Autoscroll::Strategy(_, Some(anchor)) = autoscroll {
             target_point = anchor.to_display_point(&display_map);
@@ -249,40 +259,39 @@ impl Editor {
                 }
 
                 if needs_scroll_up ^ needs_scroll_down {
-                    self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+                    self.scroll_smoothly_with_metadata(scroll_position, local, true, window, cx)
                 } else {
                     WasScrolled(false)
                 }
             }
             AutoscrollStrategy::Center => {
                 scroll_position.y = (target_top - margin).max(0.0);
-                self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+                self.scroll_smoothly_with_metadata(scroll_position, local, true, window, cx)
             }
             AutoscrollStrategy::Focused => {
                 let margin = margin.min(self.scroll_manager.vertical_scroll_margin);
                 scroll_position.y = (target_top - margin).max(0.0);
-                self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+                self.scroll_smoothly_with_metadata(scroll_position, local, true, window, cx)
             }
             AutoscrollStrategy::Top => {
                 scroll_position.y = (target_top).max(0.0);
-                self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+                self.scroll_smoothly_with_metadata(scroll_position, local, true, window, cx)
             }
             AutoscrollStrategy::Bottom => {
                 scroll_position.y = (target_bottom - visible_lines).max(0.0);
-                self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+                self.scroll_smoothly_with_metadata(scroll_position, local, true, window, cx)
             }
             AutoscrollStrategy::TopRelative(lines) => {
                 scroll_position.y = target_top - lines as ScrollOffset;
-                self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+                self.scroll_smoothly_with_metadata(scroll_position, local, true, window, cx)
             }
         };
 
-        self.scroll_manager.last_autoscroll = Some((
-            self.scroll_manager.offset(cx),
-            target_top,
-            target_bottom,
-            strategy,
-        ));
+        let settled_offset =
+            self.scroll_manager
+                .settled_offset(&display_map, self.scroll_beyond_last_line(cx), cx);
+        self.scroll_manager.last_autoscroll =
+            Some((settled_offset, target_top, target_bottom, strategy));
 
         let was_scrolled = WasScrolled(editor_was_scrolled.0 || was_autoscrolled.0);
         (NeedsHorizontalAutoscroll(true), was_scrolled)
@@ -387,7 +396,11 @@ impl Editor {
             .selections
             .disjoint_in_range::<Point>(visible_range, &display_map);
         selections.extend(self.selections.pending::<Point>(&display_map));
-        let mut scroll_position = self.scroll_manager.scroll_position(&display_map, cx);
+        let mut scroll_position = if self.scroll_manager.smooth_scroll {
+            self.settled_scroll_position(cx)
+        } else {
+            self.scroll_manager.scroll_position(&display_map, cx)
+        };
 
         let mut target_left;
         let mut target_right: f64;
@@ -459,20 +472,20 @@ impl Editor {
             return None;
         }
 
-        let scroll_left = self.scroll_manager.offset(cx).x * em_advance;
+        let scroll_left = scroll_position.x * em_advance;
         let scroll_right = scroll_left + viewport_width;
 
         let was_scrolled = if target_left < scroll_left {
             scroll_position.x = target_left / em_advance;
-            self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+            self.scroll_smoothly_with_metadata(scroll_position, local, true, window, cx)
         } else if target_right > scroll_right {
             scroll_position.x = (target_right - viewport_width) / em_advance;
-            self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+            self.scroll_smoothly_with_metadata(scroll_position, local, true, window, cx)
         } else {
             WasScrolled(false)
         };
 
-        if was_scrolled.0 {
+        if was_scrolled.0 && self.scroll_manager.scroll_animation_target().is_none() {
             Some(scroll_position)
         } else {
             None
