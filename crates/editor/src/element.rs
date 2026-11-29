@@ -3227,8 +3227,6 @@ impl EditorElement {
                     LineWithInvisibles {
                         width: line.width,
                         len: line.len,
-                        line_ascent: line.ascent,
-                        line_descent: line.descent,
                         fragments: smallvec![LineFragment::Text(line)],
                         invisibles: Vec::new(),
                         diagnostic_underline_severity_ranges: Vec::new(),
@@ -7412,8 +7410,6 @@ pub(crate) struct LineWithInvisibles {
     len: usize,
     pub(crate) width: Pixels,
     font_size: Pixels,
-    line_ascent: Pixels,
-    line_descent: Pixels,
 }
 
 enum LineFragment {
@@ -7469,9 +7465,6 @@ impl LineWithInvisibles {
         let mut row = 0;
         let mut line_exceeded_max_len = false;
         let font_size = text_style.font_size.to_pixels(window.rem_size());
-        let font_id = window.text_system().resolve_font(&text_style.font());
-        let line_ascent = window.text_system().ascent(font_id, font_size);
-        let line_descent = window.text_system().descent(font_id, font_size).abs();
         let inlay_hints_font_size =
             (font_size * editor_style.inlay_hints_font_size_scale).max(Pixels::from(1.0));
         let min_contrast = EditorSettings::get_global(cx).minimum_contrast_for_highlights;
@@ -7649,8 +7642,6 @@ impl LineWithInvisibles {
                             ),
                             point_diagnostics: Vec::new(),
                             font_size,
-                            line_ascent,
-                            line_descent,
                         });
 
                         line.clear();
@@ -7764,18 +7755,6 @@ impl LineWithInvisibles {
         }
 
         layouts
-    }
-
-    /// Vertical offset needed to keep a differently-sized fragment on the same baseline
-    /// as the rest of the line.
-    fn baseline_offset(&self, line: &ShapedLine) -> Pixels {
-        if line.font_size == self.font_size {
-            Pixels::ZERO
-        } else {
-            (line.ascent + line.descent - self.line_ascent - self.line_descent) * 0.5
-                + self.line_ascent
-                - line.ascent
-        }
     }
 
     fn add_point_diagnostic(&mut self, point_diagnostic: PointDiagnostic) {
@@ -7992,12 +7971,10 @@ impl LineWithInvisibles {
         for fragment in &self.fragments {
             let (fragment_len, fragment_width, line) = match fragment {
                 LineFragment::Text(line) => {
-                    let paint_origin =
-                        fragment_origin + point(Pixels::ZERO, self.baseline_offset(line));
                     if has_points {
                         let mut glyphs = line.runs.iter().flat_map(|run| &run.glyphs).peekable();
                         line.paint_with_underline_handler(
-                            paint_origin,
+                            fragment_origin,
                             line_height,
                             TextAlign::Left,
                             None,
@@ -8043,7 +8020,7 @@ impl LineWithInvisibles {
                                         {
                                             glyphs.next();
                                         }
-                                        let x = paint_origin.x
+                                        let x = fragment_origin.x
                                             + glyphs
                                                 .peek()
                                                 .map_or(line.width, |glyph| glyph.position.x);
@@ -8086,8 +8063,15 @@ impl LineWithInvisibles {
                         )
                         .log_err();
                     } else {
-                        line.paint(paint_origin, line_height, TextAlign::Left, None, window, cx)
-                            .log_err();
+                        line.paint(
+                            fragment_origin,
+                            line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .log_err();
                     }
                     (line.len(), line.width, Some(line))
                 }
@@ -8185,10 +8169,8 @@ impl LineWithInvisibles {
         for fragment in &self.fragments {
             match fragment {
                 LineFragment::Text(line) => {
-                    let paint_origin =
-                        fragment_origin + point(Pixels::ZERO, self.baseline_offset(line));
                     line.paint_background(
-                        paint_origin,
+                        fragment_origin,
                         line_height,
                         TextAlign::Left,
                         None,
@@ -14117,8 +14099,6 @@ mod tests {
             len: 1,
             width: px(3.25),
             font_size: px(13.),
-            line_ascent: px(10.),
-            line_descent: px(3.),
         };
         let underline = point_diagnostic_test_style(WARNING);
         line.add_point_diagnostic(PointDiagnostic {
