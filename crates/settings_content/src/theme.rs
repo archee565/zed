@@ -273,7 +273,7 @@ impl From<f32> for FontSize {
     }
 }
 
-/// A font size value in percent of the UI font size, wrapping around `f32` for custom settings UI rendering.
+/// A font size value in percent of a reference font size, wrapping around `f32` for custom settings UI rendering.
 #[derive(
     Clone,
     Copy,
@@ -293,6 +293,9 @@ pub struct FontSizePercentage(
 
 /// The default outline panel font size as a percentage of the UI font size.
 pub const DEFAULT_OUTLINE_PANEL_FONT_SIZE_PERCENTAGE: FontSizePercentage = FontSizePercentage(87.5);
+
+/// The default inlay hint font size as a percentage of the buffer font size.
+pub const DEFAULT_INLAY_HINT_FONT_SIZE_PERCENTAGE: FontSizePercentage = FontSizePercentage(100.0);
 
 impl Display for FontSizePercentage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

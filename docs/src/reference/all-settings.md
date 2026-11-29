@@ -3911,6 +3911,16 @@ All possible config values for `toggle_on_modifiers_press` are:
 
 Unspecified values have a `false` value, hints won't be toggled if all the modifiers are `false` or not all the modifiers are pressed.
 
+## Inlay Hints Font Size
+
+- Description: The font size to use for inlay hints, as a percentage of the buffer font size.
+- Setting: `inlay_hints_font_size`
+- Default: `100`
+
+**Options**
+
+`number` values from `25` to `300`
+
 ## Journal
 
 - Description: Configuration for the journal.

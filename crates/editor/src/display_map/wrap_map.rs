@@ -25,6 +25,7 @@ use std::{
 };
 use sum_tree::{Bias, Cursor, Dimensions, SumTree};
 use text::Patch;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub use super::tab_map::TextSummary;
 pub type WrapEdit = text::Edit<WrapRow>;
@@ -51,6 +52,7 @@ pub struct WrapMap {
     soft_wrap_indent: SoftWrapIndent,
     background_task: Option<Task<()>>,
     font_with_size: (Font, Pixels),
+    inlay_hints_font_size_scale: f32,
 }
 
 #[derive(Clone)]
@@ -93,17 +95,26 @@ struct LineFragmentBuilder {
     text_system: Arc<TextSystem>,
     font_id: FontId,
     font_size: Pixels,
+    inlay_hints_font_size: Pixels,
     cached_replacement_widths: HashMap<char, Pixels>,
+    cached_inlay_replacement_widths: HashMap<char, Pixels>,
 }
 
 impl LineFragmentBuilder {
-    fn new(text_system: Arc<TextSystem>, font: &Font, font_size: Pixels) -> Self {
+    fn new(
+        text_system: Arc<TextSystem>,
+        font: &Font,
+        font_size: Pixels,
+        inlay_hints_font_size: Pixels,
+    ) -> Self {
         let font_id = text_system.resolve_font(font);
         Self {
             text_system,
             font_id,
             font_size,
+            inlay_hints_font_size,
             cached_replacement_widths: HashMap::default(),
+            cached_inlay_replacement_widths: HashMap::default(),
         }
     }
 
@@ -141,6 +152,50 @@ impl LineFragmentBuilder {
                     .layout_width(self.font_id, self.font_size, replacement_char)
             });
         Some(width)
+    }
+
+    fn push_inlay_fragments<'a>(
+        &mut self,
+        fragments: &mut Vec<gpui::LineFragment<'a>>,
+        text: &'a str,
+    ) {
+        for (_, grapheme) in text.grapheme_indices(true) {
+            let width = self.inlay_grapheme_width(grapheme);
+            fragments.push(gpui::LineFragment::element(width, grapheme.len()));
+        }
+    }
+
+    fn inlay_grapheme_width(&mut self, grapheme: &str) -> Pixels {
+        let mut chars = grapheme.chars();
+        let first_char = chars.next();
+        let second_char = chars.next();
+        if let (Some(ch), None) = (first_char, second_char) {
+            if is_invisible(ch)
+                && let Some(replacement_char) = replacement(ch)
+            {
+                return *self
+                    .cached_inlay_replacement_widths
+                    .entry(replacement_char)
+                    .or_insert_with(|| {
+                        self.text_system.layout_width(
+                            self.font_id,
+                            self.inlay_hints_font_size,
+                            replacement_char,
+                        )
+                    });
+            }
+            return self
+                .text_system
+                .layout_width(self.font_id, self.inlay_hints_font_size, ch);
+        }
+
+        let mut width = Pixels::ZERO;
+        for ch in grapheme.chars() {
+            width += self
+                .text_system
+                .layout_width(self.font_id, self.inlay_hints_font_size, ch);
+        }
+        width
     }
 }
 
@@ -191,6 +246,7 @@ impl WrapMap {
         let handle = cx.new(|cx| {
             let mut this = Self {
                 font_with_size: (font, font_size),
+                inlay_hints_font_size_scale: 1.0,
                 wrap_width: None,
                 soft_wrap_indent: SoftWrapIndent::default(),
                 pending_edits: Default::default(),
@@ -243,14 +299,18 @@ impl WrapMap {
         &mut self,
         font: Font,
         font_size: Pixels,
+        inlay_hints_font_size_scale: f32,
         cx: &mut Context<Self>,
     ) -> bool {
         let font_with_size = (font, font_size);
 
-        if font_with_size == self.font_with_size {
+        if font_with_size == self.font_with_size
+            && inlay_hints_font_size_scale == self.inlay_hints_font_size_scale
+        {
             false
         } else {
             self.font_with_size = font_with_size;
+            self.inlay_hints_font_size_scale = inlay_hints_font_size_scale;
             self.rewrap(cx);
             true
         }
@@ -293,8 +353,13 @@ impl WrapMap {
 
             let text_system = cx.text_system();
             let (font, font_size) = self.font_with_size.clone();
-            let mut fragment_builder =
-                LineFragmentBuilder::new(text_system.clone(), &font, font_size);
+            let inlay_hints_font_size = font_size * self.inlay_hints_font_size_scale;
+            let mut fragment_builder = LineFragmentBuilder::new(
+                text_system.clone(),
+                &font,
+                font_size,
+                inlay_hints_font_size,
+            );
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
             let tab_snapshot = new_snapshot.tab_snapshot.clone();
             let total_rows = tab_snapshot.max_point().row() as usize + 1;
@@ -400,8 +465,13 @@ impl WrapMap {
             let mut snapshot = self.snapshot.clone();
             let text_system = cx.text_system().clone();
             let (font, font_size) = self.font_with_size.clone();
-            let mut fragment_builder =
-                LineFragmentBuilder::new(text_system.clone(), &font, font_size);
+            let inlay_hints_font_size = font_size * self.inlay_hints_font_size_scale;
+            let mut fragment_builder = LineFragmentBuilder::new(
+                text_system.clone(),
+                &font,
+                font_size,
+                inlay_hints_font_size,
+            );
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
 
             let update_passes = pending_edits.len();
@@ -656,7 +726,14 @@ impl WrapSnapshot {
                     while let Some(chunk) = remaining.take().or_else(|| chunks.next()) {
                         if let Some(ix) = chunk.text.find('\n') {
                             let (prefix, suffix) = chunk.text.split_at(ix + 1);
-                            fragment_builder.push_fragments(&mut line_fragments, prefix);
+                            if chunk.is_inlay_hint
+                                && fragment_builder.inlay_hints_font_size
+                                    != fragment_builder.font_size
+                            {
+                                fragment_builder.push_inlay_fragments(&mut line_fragments, prefix);
+                            } else {
+                                fragment_builder.push_fragments(&mut line_fragments, prefix);
+                            }
                             line.push_str(prefix);
                             remaining = Some(Chunk {
                                 text: suffix,
@@ -669,6 +746,12 @@ impl WrapSnapshot {
                             {
                                 line_fragments
                                     .push(gpui::LineFragment::element(width, chunk.text.len()));
+                            } else if chunk.is_inlay_hint
+                                && fragment_builder.inlay_hints_font_size
+                                    != fragment_builder.font_size
+                            {
+                                fragment_builder
+                                    .push_inlay_fragments(&mut line_fragments, chunk.text);
                             } else {
                                 fragment_builder.push_fragments(&mut line_fragments, chunk.text);
                             }
@@ -1684,7 +1767,8 @@ mod tests {
         let text_system = cx.read(|cx| cx.text_system().clone());
         let font = test_font();
         let font_size = px(14.0);
-        let mut fragment_builder = LineFragmentBuilder::new(text_system, &font, font_size);
+        let mut fragment_builder =
+            LineFragmentBuilder::new(text_system, &font, font_size, font_size);
 
         let mut fragments = Vec::new();
         fragment_builder.push_fragments(&mut fragments, "ab\u{7f}cd\u{80}\u{81}e");

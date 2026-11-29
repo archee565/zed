@@ -3227,6 +3227,8 @@ impl EditorElement {
                     LineWithInvisibles {
                         width: line.width,
                         len: line.len,
+                        line_ascent: line.ascent,
+                        line_descent: line.descent,
                         fragments: smallvec![LineFragment::Text(line)],
                         invisibles: Vec::new(),
                         diagnostic_underline_severity_ranges: Vec::new(),
@@ -7410,6 +7412,8 @@ pub(crate) struct LineWithInvisibles {
     len: usize,
     pub(crate) width: Pixels,
     font_size: Pixels,
+    line_ascent: Pixels,
+    line_descent: Pixels,
 }
 
 enum LineFragment {
@@ -7465,6 +7469,11 @@ impl LineWithInvisibles {
         let mut row = 0;
         let mut line_exceeded_max_len = false;
         let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let font_id = window.text_system().resolve_font(&text_style.font());
+        let line_ascent = window.text_system().ascent(font_id, font_size);
+        let line_descent = window.text_system().descent(font_id, font_size).abs();
+        let inlay_hints_font_size =
+            (font_size * editor_style.inlay_hints_font_size_scale).max(Pixels::from(1.0));
         let min_contrast = EditorSettings::get_global(cx).minimum_contrast_for_highlights;
 
         let ellipsis = SharedString::from("⋯");
@@ -7475,8 +7484,37 @@ impl LineWithInvisibles {
             diagnostic_underline_severity: None,
             is_tab: false,
             is_inlay: false,
+            is_inlay_hint: false,
             replacement: None,
         }]) {
+            let chunk_font_size = if highlighted_chunk.is_inlay_hint {
+                inlay_hints_font_size
+            } else {
+                font_size
+            };
+            let is_scaled_chunk = chunk_font_size != font_size;
+
+            if is_scaled_chunk && highlighted_chunk.replacement.is_none() && !line.is_empty() {
+                let segments = bg_segments_per_row.get(row).map(|v| &v[..]).unwrap_or(&[]);
+                let text_runs: &[TextRun] = if segments.is_empty() {
+                    &styles
+                } else {
+                    &Self::split_runs_by_bg_segments(&styles, segments, min_contrast, len)
+                };
+                let shaped_line = window.text_system().shape_line(
+                    line.as_str().into(),
+                    font_size,
+                    text_runs,
+                    None,
+                );
+                width += shaped_line.width;
+                len += shaped_line.len;
+
+                fragments.push(LineFragment::Text(shaped_line));
+                line.clear();
+                styles.clear();
+            }
+
             if let Some(replacement) = highlighted_chunk.replacement {
                 if line_exceeded_max_len {
                     continue;
@@ -7518,7 +7556,7 @@ impl LineWithInvisibles {
                             };
                             let shaped_line = window.text_system().shape_line(
                                 chunk,
-                                font_size,
+                                chunk_font_size,
                                 &[text_style.to_run(highlighted_chunk.text.len())],
                                 None,
                             );
@@ -7567,7 +7605,7 @@ impl LineWithInvisibles {
 
                         let line_layout = window
                             .text_system()
-                            .shape_line(x, font_size, &[run], None)
+                            .shape_line(x, chunk_font_size, &[run], None)
                             .with_len(highlighted_chunk.text.len());
 
                         if let Some(severity) = highlighted_chunk.diagnostic_underline_severity {
@@ -7611,6 +7649,8 @@ impl LineWithInvisibles {
                             ),
                             point_diagnostics: Vec::new(),
                             font_size,
+                            line_ascent,
+                            line_descent,
                         });
 
                         line.clear();
@@ -7642,6 +7682,28 @@ impl LineWithInvisibles {
                         }
 
                         if line_chunk.is_empty() {
+                            continue;
+                        }
+
+                        if is_scaled_chunk {
+                            let run = TextRun {
+                                len: line_chunk.len(),
+                                font: text_style.font(),
+                                color: text_style.color,
+                                background_color: text_style.background_color,
+                                underline: text_style.underline,
+                                strikethrough: text_style.strikethrough,
+                            };
+                            let shaped_line = window.text_system().shape_line(
+                                SharedString::from(line_chunk),
+                                chunk_font_size,
+                                &[run],
+                                None,
+                            );
+                            width += shaped_line.width;
+                            len += line_chunk.len();
+                            line_byte_offset += line_chunk.len();
+                            fragments.push(LineFragment::Text(shaped_line));
                             continue;
                         }
 
@@ -7702,6 +7764,18 @@ impl LineWithInvisibles {
         }
 
         layouts
+    }
+
+    /// Vertical offset needed to keep a differently-sized fragment on the same baseline
+    /// as the rest of the line.
+    fn baseline_offset(&self, line: &ShapedLine) -> Pixels {
+        if line.font_size == self.font_size {
+            Pixels::ZERO
+        } else {
+            (line.ascent + line.descent - self.line_ascent - self.line_descent) * 0.5
+                + self.line_ascent
+                - line.ascent
+        }
     }
 
     fn add_point_diagnostic(&mut self, point_diagnostic: PointDiagnostic) {
@@ -7918,10 +7992,12 @@ impl LineWithInvisibles {
         for fragment in &self.fragments {
             let (fragment_len, fragment_width, line) = match fragment {
                 LineFragment::Text(line) => {
+                    let paint_origin =
+                        fragment_origin + point(Pixels::ZERO, self.baseline_offset(line));
                     if has_points {
                         let mut glyphs = line.runs.iter().flat_map(|run| &run.glyphs).peekable();
                         line.paint_with_underline_handler(
-                            fragment_origin,
+                            paint_origin,
                             line_height,
                             TextAlign::Left,
                             None,
@@ -7967,7 +8043,7 @@ impl LineWithInvisibles {
                                         {
                                             glyphs.next();
                                         }
-                                        let x = fragment_origin.x
+                                        let x = paint_origin.x
                                             + glyphs
                                                 .peek()
                                                 .map_or(line.width, |glyph| glyph.position.x);
@@ -8010,15 +8086,8 @@ impl LineWithInvisibles {
                         )
                         .log_err();
                     } else {
-                        line.paint(
-                            fragment_origin,
-                            line_height,
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        )
-                        .log_err();
+                        line.paint(paint_origin, line_height, TextAlign::Left, None, window, cx)
+                            .log_err();
                     }
                     (line.len(), line.width, Some(line))
                 }
@@ -8116,8 +8185,10 @@ impl LineWithInvisibles {
         for fragment in &self.fragments {
             match fragment {
                 LineFragment::Text(line) => {
+                    let paint_origin =
+                        fragment_origin + point(Pixels::ZERO, self.baseline_offset(line));
                     line.paint_background(
-                        fragment_origin,
+                        paint_origin,
                         line_height,
                         TextAlign::Left,
                         None,
@@ -13293,6 +13364,7 @@ mod tests {
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay: false,
+                    is_inlay_hint: false,
                     replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
                 })
                 .chain(std::iter::once(HighlightedChunk {
@@ -13301,6 +13373,7 @@ mod tests {
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay: false,
+                    is_inlay_hint: false,
                     replacement: None,
                 }))
                 .chain(
@@ -13310,6 +13383,7 @@ mod tests {
                         diagnostic_underline_severity: None,
                         is_tab: false,
                         is_inlay: false,
+                        is_inlay_hint: false,
                         replacement: Some(ChunkReplacement::Str("\u{2007}".into())),
                     })
                     .take(8),
@@ -13331,6 +13405,91 @@ mod tests {
                 assert_eq!(layouts.len(), 1);
                 assert_eq!(layouts[0].len, max_line_len);
                 assert!(layouts[0].fragments.len() <= max_line_len);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn test_inlay_hint_font_size_scaling(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple("", cx);
+            Editor::new(EditorMode::full(), buffer, None, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).unwrap();
+        let mut style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        style.inlay_hints_font_size_scale = 0.5;
+
+        window
+            .update(cx, |_, window, cx| {
+                let base_font_size = style.text.font_size.to_pixels(window.rem_size());
+                let chunks = [
+                    HighlightedChunk {
+                        text: "before",
+                        style: None,
+                        diagnostic_underline_severity: None,
+                        is_tab: false,
+                        is_inlay: false,
+                        is_inlay_hint: false,
+                        replacement: None,
+                    },
+                    HighlightedChunk {
+                        text: ": i32",
+                        style: None,
+                        diagnostic_underline_severity: None,
+                        is_tab: false,
+                        is_inlay: true,
+                        is_inlay_hint: true,
+                        replacement: None,
+                    },
+                    HighlightedChunk {
+                        text: "after",
+                        style: None,
+                        diagnostic_underline_severity: None,
+                        is_tab: false,
+                        is_inlay: false,
+                        is_inlay_hint: false,
+                        replacement: None,
+                    },
+                    HighlightedChunk {
+                        text: "prediction",
+                        style: None,
+                        diagnostic_underline_severity: None,
+                        is_tab: false,
+                        is_inlay: true,
+                        is_inlay_hint: false,
+                        replacement: None,
+                    },
+                ];
+
+                let layouts = LineWithInvisibles::from_chunks(
+                    chunks.into_iter(),
+                    &style,
+                    1000,
+                    1,
+                    &EditorMode::full(),
+                    px(500.),
+                    |_| false,
+                    &[],
+                    window,
+                    cx,
+                );
+
+                assert_eq!(layouts.len(), 1);
+                let font_sizes = layouts[0]
+                    .fragments
+                    .iter()
+                    .map(|fragment| match fragment {
+                        LineFragment::Text(line) => line.font_size,
+                        LineFragment::Element { .. } => panic!("expected text fragment"),
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    font_sizes,
+                    vec![base_font_size, base_font_size * 0.5, base_font_size]
+                );
             })
             .unwrap();
     }
@@ -13958,6 +14117,8 @@ mod tests {
             len: 1,
             width: px(3.25),
             font_size: px(13.),
+            line_ascent: px(10.),
+            line_descent: px(3.),
         };
         let underline = point_diagnostic_test_style(WARNING);
         line.add_point_diagnostic(PointDiagnostic {

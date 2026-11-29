@@ -1228,9 +1228,16 @@ impl DisplayMap {
         cleared
     }
 
-    pub fn set_font(&self, font: Font, font_size: Pixels, cx: &mut Context<Self>) -> bool {
-        self.wrap_map
-            .update(cx, |map, cx| map.set_font_with_size(font, font_size, cx))
+    pub fn set_font(
+        &self,
+        font: Font,
+        font_size: Pixels,
+        inlay_hints_font_size_scale: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.wrap_map.update(cx, |map, cx| {
+            map.set_font_with_size(font, font_size, inlay_hints_font_size_scale, cx)
+        })
     }
 
     pub fn set_wrap_width(&self, width: Option<Pixels>, cx: &mut Context<Self>) -> bool {
@@ -1407,6 +1414,7 @@ pub struct HighlightedChunk<'a> {
     pub(crate) diagnostic_underline_severity: Option<lsp::DiagnosticSeverity>,
     pub is_tab: bool,
     pub is_inlay: bool,
+    pub is_inlay_hint: bool,
     pub replacement: Option<ChunkReplacement>,
 }
 
@@ -1422,6 +1430,7 @@ impl<'a> HighlightedChunk<'a> {
         let is_tab = self.is_tab;
         let renderer = self.replacement;
         let is_inlay = self.is_inlay;
+        let is_inlay_hint = self.is_inlay_hint;
         iter::from_fn(move || {
             if text.is_empty() {
                 return None;
@@ -1443,6 +1452,7 @@ impl<'a> HighlightedChunk<'a> {
                         diagnostic_underline_severity,
                         is_tab,
                         is_inlay,
+                        is_inlay_hint,
                         replacement: renderer.clone(),
                     });
                 }
@@ -1468,6 +1478,7 @@ impl<'a> HighlightedChunk<'a> {
                     diagnostic_underline_severity: None,
                     is_tab: false,
                     is_inlay,
+                    is_inlay_hint,
                     replacement: match replacement(ch) {
                         Some(replacement) => {
                             Some(ChunkReplacement::Str(SharedString::from(replacement)))
@@ -1484,6 +1495,7 @@ impl<'a> HighlightedChunk<'a> {
                 diagnostic_underline_severity,
                 is_tab,
                 is_inlay,
+                is_inlay_hint,
                 replacement: renderer.clone(),
             })
         })
@@ -1986,6 +1998,7 @@ impl DisplaySnapshot {
                     diagnostic_underline_severity: diagnostic_severity,
                     is_tab: chunk.is_tab,
                     is_inlay: chunk.is_inlay,
+                    is_inlay_hint: chunk.is_inlay_hint,
                     replacement: chunk.renderer.map(ChunkReplacement::Renderer),
                 }
                 .highlight_invisibles(editor_style)
@@ -3182,7 +3195,7 @@ pub mod tests {
 
             // Re-wrap on font size changes
             map.update(cx, |map, cx| {
-                map.set_font(font("Helvetica"), font_size + Pixels::from(3.), cx)
+                map.set_font(font("Helvetica"), font_size + Pixels::from(3.), 1.0, cx)
             });
 
             let snapshot = map.update(cx, |map, cx| map.snapshot(cx));
@@ -4858,6 +4871,7 @@ pub mod tests {
             diagnostic_underline_severity: None,
             is_tab: false,
             is_inlay: false,
+            is_inlay_hint: false,
             replacement: None,
         };
 

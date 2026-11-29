@@ -10948,8 +10948,8 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn inlay_hints_section() -> [SettingsPageItem; 10] {
-        [
+    fn inlay_hints_section() -> Vec<SettingsPageItem> {
+        let mut items = vec![
             SettingsPageItem::SectionHeader("Inlay Hints"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Enabled",
@@ -11162,7 +11162,32 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                 metadata: None,
                 files: USER | PROJECT,
             }),
-        ]
+        ];
+
+        if active_language().is_none() {
+            items.push(SettingsPageItem::SettingItem(SettingItem {
+                title: "Font Size",
+                description: "The font size to use for inlay hints, as a percentage of the buffer font size. Defaults to 100%.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("inlay_hints_font_size"),
+                    pick: |settings_content| {
+                        settings_content
+                            .editor
+                            .inlay_hints_font_size
+                            .as_ref()
+                            .or(Some(&settings::DEFAULT_INLAY_HINT_FONT_SIZE_PERCENTAGE))
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.editor.inlay_hints_font_size = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }));
+        }
+
+        items
     }
 
     fn tasks_section() -> [SettingsPageItem; 4] {

@@ -243,6 +243,8 @@ pub struct InlayChunk<'a> {
     pub chunk: Chunk<'a>,
     /// Whether the inlay should be customly rendered.
     pub renderer: Option<ChunkRenderer>,
+    /// Whether this chunk is part of an inlay hint (as opposed to, say, an edit prediction).
+    pub is_inlay_hint: bool,
 }
 
 impl InlayChunks<'_> {
@@ -320,6 +322,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                         ..chunk.clone()
                     },
                     renderer: None,
+                    is_inlay_hint: false,
                 }
             }
             Transform::Inlay(inlay) => {
@@ -335,16 +338,19 @@ impl<'a> Iterator for InlayChunks<'a> {
                 }
 
                 let mut renderer = None;
-                let mut highlight_style = match inlay.id {
-                    InlayId::EditPrediction(_) => self.highlight_styles.edit_prediction.map(|s| {
-                        if inlay.text().chars().all(|c| c.is_whitespace()) {
-                            s.whitespace
-                        } else {
-                            s.insertion
-                        }
-                    }),
-                    InlayId::Hint(_) => self.highlight_styles.inlay_hint,
-                    InlayId::DebuggerValue(_) => self.highlight_styles.inlay_hint,
+                let (mut highlight_style, is_inlay_hint) = match inlay.id {
+                    InlayId::EditPrediction(_) => (
+                        self.highlight_styles.edit_prediction.map(|s| {
+                            if inlay.text().chars().all(|c| c.is_whitespace()) {
+                                s.whitespace
+                            } else {
+                                s.insertion
+                            }
+                        }),
+                        false,
+                    ),
+                    InlayId::Hint(_) => (self.highlight_styles.inlay_hint, true),
+                    InlayId::DebuggerValue(_) => (self.highlight_styles.inlay_hint, true),
                     InlayId::ReplResult(_) => {
                         let text = inlay.text().to_string();
                         renderer = Some(ChunkRenderer {
@@ -370,7 +376,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                             constrain_width: false,
                             measured_width: None,
                         });
-                        self.highlight_styles.inlay_hint
+                        (self.highlight_styles.inlay_hint, false)
                     }
                     InlayId::Color(_) => {
                         if let InlayContent::Color(color) = inlay.content {
@@ -401,7 +407,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                                 measured_width: None,
                             });
                         }
-                        self.highlight_styles.inlay_hint
+                        (self.highlight_styles.inlay_hint, false)
                     }
                 };
                 let next_inlay_highlight_endpoint;
@@ -481,6 +487,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                         ..Chunk::default()
                     },
                     renderer,
+                    is_inlay_hint,
                 }
             }
         };

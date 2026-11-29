@@ -884,6 +884,8 @@
       "function": false,
     },
   },
+  // The font size to use for inlay hints, as a percentage of the buffer font size.
+  "inlay_hints_font_size": 100,
   // Whether to resize all the panels in a dock when resizing the dock.
   // Can be a combination of "left", "right" and "bottom".
   "resize_all_panels_in_dock": ["left"],

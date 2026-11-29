@@ -43,7 +43,9 @@ impl Editor {
                 .filter(|_| self.is_empty(cx))
                 .unwrap_or(&self.display_map);
 
-            if display_map.update(cx, |map, cx| map.set_font(font, font_size, cx)) {
+            if display_map.update(cx, |map, cx| {
+                map.set_font(font, font_size, style.inlay_hints_font_size_scale, cx)
+            }) {
                 self.inlay_hint_visibility_changed(cx);
             }
         }

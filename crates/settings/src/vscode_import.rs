@@ -303,6 +303,7 @@ impl VsCodeSettings {
             hover_popover_sticky: self.read_bool("editor.hover.sticky"),
             hover_popover_hiding_delay: self.read_u64("editor.hover.hidingDelay").map(Into::into),
             inline_code_actions: None,
+            inlay_hints_font_size: None,
             code_lens: None,
             jupyter: None,
             lsp_document_colors: None,
