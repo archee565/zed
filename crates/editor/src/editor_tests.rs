@@ -3927,6 +3927,7 @@ fn enable_smooth_scroll(cx: &mut TestAppContext) {
     update_test_editor_settings(cx, &|settings| {
         settings.smooth_scroll = Some(settings::SmoothScrollContent {
             enabled: Some(true),
+            ..Default::default()
         });
     });
 }
@@ -3986,7 +3987,8 @@ async fn test_smooth_scroll_is_time_based_and_skips_frames(cx: &mut TestAppConte
     assert_eq!(intermediate, same_time);
 
     // Skip past the end of the animation: the viewport lands exactly on the
-    // target. The first scroll after a pause is capped at half a second.
+    // target. The first scroll after a pause is capped at the configured
+    // scroll time.
     cx.cx
         .background_executor
         .advance_clock(std::time::Duration::from_millis(1000));
@@ -4245,7 +4247,7 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
         twelve
     "});
 
-    // The first change after a pause is capped at half a second.
+    // The first change after a pause is capped at the configured scroll time.
     cx.cx
         .background_executor
         .advance_clock(Duration::from_secs(2));
@@ -4284,7 +4286,7 @@ async fn test_smooth_scroll_target_change_uses_elapsed_time(cx: &mut TestAppCont
         assert_eq!(visual_scroll_position(editor, cx), point(0., 4.));
     });
 
-    // A long gap is capped at half a second.
+    // A long gap is capped at the configured scroll time.
     cx.cx
         .background_executor
         .advance_clock(Duration::from_secs(2));
@@ -4359,7 +4361,7 @@ async fn test_smooth_scroll_ignores_unchanged_target(cx: &mut TestAppContext) {
     cx.update_editor(|editor, _, cx| {
         assert!(
             editor.smooth_scroll_offset(cx).y > 0.,
-            "the original half-second animation should still be running"
+            "the original animation should still be running"
         );
     });
 }
@@ -4443,7 +4445,7 @@ async fn test_holding_down_arrow_scrolls_smoothly(cx: &mut TestAppContext) {
     "});
     cx.run_until_parked();
 
-    // Make the first target change use the half-second cap rather than an
+    // Make the first target change use the configured cap rather than an
     // interval left over from test setup.
     cx.cx
         .background_executor
@@ -4647,6 +4649,100 @@ async fn test_smooth_scroll_disabled_is_instant(cx: &mut TestAppContext) {
         editor.scroll_screen(&ScrollAmount::Page(1.), window, cx);
         assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
         assert_eq!(editor.snapshot(window, cx).scroll_position(), point(0., 3.));
+    });
+}
+
+#[gpui::test]
+async fn test_smooth_scroll_uses_configured_scroll_time(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    update_test_editor_settings(cx, &|settings| {
+        settings.smooth_scroll = Some(settings::SmoothScrollContent {
+            enabled: Some(true),
+            scroll_time: Some(DelayMs(1000)),
+        });
+    });
+    let mut cx = EditorTestContext::new(cx).await;
+    let line_height = cx.update_editor(|editor, window, cx| {
+        editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size())
+    });
+    cx.simulate_window_resize(cx.window, size(px(1000.), 4. * line_height));
+    cx.set_state(indoc! {"
+        ˇone
+        two
+        three
+        four
+        five
+        six
+        seven
+        eight
+        nine
+        ten
+        eleven
+        twelve
+    "});
+
+    cx.update_editor(|editor, window, cx| {
+        editor.scroll_smoothly(point(0., 8.), window, cx);
+    });
+
+    // The default 0.5s animation would have finished by now.
+    cx.cx
+        .background_executor
+        .advance_clock(Duration::from_millis(750));
+    cx.update_editor(|editor, _, cx| {
+        let position = visual_scroll_position(editor, cx).y;
+        assert!(position > 0.);
+        assert!(position < 8.);
+    });
+
+    cx.cx
+        .background_executor
+        .advance_clock(Duration::from_millis(300));
+    cx.update_editor(|editor, _, cx| {
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 8.));
+    });
+}
+
+#[gpui::test]
+async fn test_smooth_scroll_with_zero_time_is_instant(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    update_test_editor_settings(cx, &|settings| {
+        settings.smooth_scroll = Some(settings::SmoothScrollContent {
+            enabled: Some(true),
+            scroll_time: Some(DelayMs(0)),
+        });
+    });
+    let mut cx = EditorTestContext::new(cx).await;
+    let line_height = cx.update_editor(|editor, window, cx| {
+        editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size())
+    });
+    cx.simulate_window_resize(cx.window, size(px(1000.), 4. * line_height));
+    cx.set_state(indoc! {"
+        ˇone
+        two
+        three
+        four
+        five
+        six
+        seven
+        eight
+        nine
+        ten
+        eleven
+        twelve
+    "});
+
+    cx.update_editor(|editor, window, cx| {
+        editor.scroll_smoothly(point(0., 8.), window, cx);
+        assert_eq!(editor.smooth_scroll_offset(cx), point(0., 0.));
+        assert_eq!(visual_scroll_position(editor, cx), point(0., 8.));
     });
 }
 

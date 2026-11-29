@@ -450,6 +450,13 @@ pub struct SmoothScrollContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+    /// How long a smooth scroll animation takes, in milliseconds.
+    /// The first scroll after a pause animates for this long, and rapid
+    /// retargets are capped at it. Set to 0 to make scrolling instant.
+    ///
+    /// Default: 500
+    #[schemars(range(min = 0, max = 2000))]
+    pub scroll_time: Option<DelayMs>,
 }
 
 /// Sticky scroll related settings

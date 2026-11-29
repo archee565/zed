@@ -29,7 +29,6 @@ use util::ResultExt;
 use workspace::{ItemId, WorkspaceId};
 
 const SCROLLBAR_SHOW_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_SMOOTH_SCROLL_DURATION: Duration = Duration::from_millis(500);
 /// Extra time added to each retarget so short scroll updates glide a little
 /// longer instead of landing within a single frame.
 const SMOOTH_SCROLL_DURATION_BIAS: Duration = Duration::from_millis(20);
@@ -190,6 +189,7 @@ impl SmoothScroll {
 pub struct ScrollManager {
     pub(crate) vertical_scroll_margin: ScrollOffset,
     pub(crate) smooth_scroll: bool,
+    pub(crate) smooth_scroll_duration: Duration,
     anchor: Entity<SharedScrollAnchor>,
     /// Value to be used for clamping the x component of the SharedScrollAnchor's offset.
     ///
@@ -230,6 +230,9 @@ impl ScrollManager {
         ScrollManager {
             vertical_scroll_margin: editor_settings.vertical_scroll_margin,
             smooth_scroll: editor_settings.smooth_scroll.enabled,
+            smooth_scroll_duration: Duration::from_millis(
+                editor_settings.smooth_scroll.scroll_time.0,
+            ),
             anchor,
             scroll_max_x: None,
             ongoing: OngoingScroll::default(),
@@ -379,14 +382,14 @@ impl ScrollManager {
     /// Match the speed of the previous scroll change: if targets arrive
     /// rapidly (such as while a key is held), each new animation completes
     /// over roughly the same interval as the previous change. Long gaps are
-    /// capped so the animation never takes longer than half a second.
+    /// capped at the configured smooth scroll time.
     fn next_smooth_scroll_duration(&self, now: Instant) -> Duration {
         self.last_scroll_change_at
             .map(|last_change| {
                 now.saturating_duration_since(last_change) + SMOOTH_SCROLL_DURATION_BIAS
             })
-            .unwrap_or(MAX_SMOOTH_SCROLL_DURATION)
-            .min(MAX_SMOOTH_SCROLL_DURATION)
+            .unwrap_or(self.smooth_scroll_duration)
+            .min(self.smooth_scroll_duration)
     }
 
     fn start_smooth_scroll(

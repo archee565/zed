@@ -4601,6 +4601,7 @@ mod tests {
                 store.update_user_settings(cx, |settings| {
                     settings.editor.smooth_scroll = Some(settings::SmoothScrollContent {
                         enabled: Some(true),
+                        ..Default::default()
                     });
                 });
             });

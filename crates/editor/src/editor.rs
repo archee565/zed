@@ -10385,6 +10385,8 @@ impl Editor {
             let editor_settings = EditorSettings::get_global(cx);
             self.scroll_manager.vertical_scroll_margin = editor_settings.vertical_scroll_margin;
             self.scroll_manager.smooth_scroll = editor_settings.smooth_scroll.enabled;
+            self.scroll_manager.smooth_scroll_duration =
+                Duration::from_millis(editor_settings.smooth_scroll.scroll_time.0);
             smooth_scroll_disabled = !self.scroll_manager.smooth_scroll;
             if self.breadcrumbs_visibility.settings_visibility()
                 != editor_settings.toolbar.breadcrumbs

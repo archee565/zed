@@ -811,6 +811,10 @@
   "smooth_scroll": {
     // Whether to animate scrolling with a smooth, time-based easing effect.
     "enabled": true,
+    // How long a smooth scroll animation takes, in milliseconds. The first
+    // scroll after a pause animates for this long, and rapid retargets are
+    // capped at it. Set to 0 to make scrolling instant.
+    "scroll_time": 500,
   },
   "sticky_scroll": {
     // Whether to stick scopes to the top of the editor.

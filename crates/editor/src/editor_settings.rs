@@ -111,6 +111,7 @@ pub struct Jupyter {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SmoothScroll {
     pub enabled: bool,
+    pub scroll_time: DelayMs,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -313,6 +314,7 @@ impl Settings for EditorSettings {
             fast_scroll_sensitivity: editor.fast_scroll_sensitivity.unwrap(),
             smooth_scroll: SmoothScroll {
                 enabled: smooth_scroll.enabled.unwrap(),
+                scroll_time: smooth_scroll.scroll_time.unwrap(),
             },
             sticky_scroll: StickyScroll {
                 enabled: sticky_scroll.enabled.unwrap(),

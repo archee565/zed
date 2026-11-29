@@ -2219,7 +2219,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
-    fn scrolling_section() -> [SettingsPageItem; 10] {
+    fn scrolling_section() -> [SettingsPageItem; 11] {
         [
             SettingsPageItem::SectionHeader("Scrolling"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -2333,6 +2333,30 @@ fn editor_page() -> SettingsPage {
                             .smooth_scroll
                             .get_or_insert_default()
                             .enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Smooth Scroll Time",
+                description: "How long smooth scroll animations take, in milliseconds. 0 disables the animation.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("smooth_scroll.scroll_time"),
+                    pick: |settings_content| {
+                        settings_content
+                            .editor
+                            .smooth_scroll
+                            .as_ref()
+                            .and_then(|smooth_scroll| smooth_scroll.scroll_time.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .editor
+                            .smooth_scroll
+                            .get_or_insert_default()
+                            .scroll_time = value;
                     },
                 }),
                 metadata: None,

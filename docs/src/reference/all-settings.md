@@ -5066,6 +5066,41 @@ Non-negative `integer` values
 
 Non-negative `integer` values
 
+## Smooth Scroll {#smooth-scroll}
+
+- Description: Settings for smooth scrolling.
+- Setting: `smooth_scroll`
+- Default:
+
+```json [settings]
+{
+  "smooth_scroll": {
+    "enabled": true,
+    "scroll_time": 500
+  }
+}
+```
+
+### Enabled
+
+- Description: Whether smooth scrolling is enabled.
+- Setting: `enabled`
+- Default: `true`
+
+**Options**
+
+`boolean` values
+
+### Scroll Time
+
+- Description: How long a smooth scroll animation takes, in milliseconds. The first scroll after a pause animates for this long, and rapid retargets are capped at it. Set to 0 to make scrolling instant.
+- Setting: `scroll_time`
+- Default: `500`
+
+**Options**
+
+`integer` values from `0` to `2000`
+
 ## Sticky Scroll {#sticky-scroll}
 
 - Description: Keep enclosing scopes visible at the top of the editor while scrolling.
